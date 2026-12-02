@@ -13,6 +13,7 @@
  * Global Formula:
  *   Outstanding = Earnings (Attendance) + Worker Expenses − Advances
  */
+import { readAll } from "@/lib/read-all";
 import { supabase } from "@/integrations/supabase/client";
 import { monthBoundsISO as getMonthBoundsISO } from "@/lib/date-utils";
 
@@ -87,32 +88,12 @@ export async function computeWorkerPayments(opts: {
   const { startISO, endISO } = opts;
   const site = (opts.siteFilter || "").trim();
 
-  const [wRes, aRes, eRes, pRes] = await Promise.all([
-    supabase
-      .from("workers")
-      .select("id,name,daily_rate,upi_id,phone,site_name,photo_url") // ✅ photo_url यहाँ सही से जोड़ा गया
-      .eq("is_active", true),
-    supabase
-      .from("attendance")
-      .select("worker_id,status,advance,overtime_hours,site_name,date")
-      .gte("date", startISO)
-      .lte("date", endISO),
-    supabase
-      .from("worker_expenses")
-      .select("worker_id,amount,site_name,date")
-      .gte("date", startISO)
-      .lte("date", endISO),
-    supabase
-      .from("payment_history")
-      .select("worker_id,amount,site_name,payment_date")
-      .gte("payment_date", startISO)
-      .lte("payment_date", endISO),
+  const [workers, att, exp, pay] = await Promise.all([
+    readAll(() => supabase.from("workers").select("id,name,daily_rate,upi_id,phone,site_name,photo_url").eq("is_active", true).order("id")),
+    readAll(() => supabase.from("attendance").select("worker_id,status,advance,overtime_hours,site_name,date").gte("date", startISO).lte("date", endISO).order("id")),
+    readAll(() => supabase.from("worker_expenses").select("worker_id,amount,site_name,date").gte("date", startISO).lte("date", endISO).order("id")),
+    readAll(() => supabase.from("payment_history").select("worker_id,amount,site_name,payment_date").gte("payment_date", startISO).lte("payment_date", endISO).order("id")),
   ]);
-
-  const workers: WorkerLite[] = (wRes.data || []) as WorkerLite[];
-  const att: AttRow[] = (aRes.data || []) as AttRow[];
-  const exp: ExpRow[] = (eRes.data || []) as ExpRow[];
-  const pay: PayRow[] = (pRes.data || []) as PayRow[];
 
   return reduceWorkerPayments(workers, att, exp, pay, site);
 }
@@ -259,7 +240,7 @@ export async function computePendingOutstandingTotal(opts: {
 }
 
 // ============================================================
-// WORKER LEDGER — carry-forward aware payroll model (Optimized to last 6 months).
+// WORKER LEDGER — carry-forward aware payroll model (all history through the selected month).
 // ============================================================
 
 export type WorkerLedger = {
@@ -307,22 +288,17 @@ export async function computeWorkerLedger(opts: {
   const { year, monthIndex0 } = opts;
   const { startISO, endISO } = getMonthBoundsISO(year, monthIndex0);
   
-  const targetDate = new Date(year, monthIndex0, 1);
-  targetDate.setMonth(targetDate.getMonth() - 6);
-  const sixMonthsAgoISO = targetDate.toISOString().split("T")[0];
-
   const site = (opts.siteFilter || "").trim();
   const matchesSite = (s: string | null | undefined) =>
     !site || (s || "").trim() === site;
 
-  const [wRes, aRes, eRes, pRes] = await Promise.all([
-    supabase.from("workers").select("id,name,daily_rate,upi_id,phone,site_name,photo_url").eq("is_active", true), // ✅ photo_url यहाँ सही से जोड़ा गया
-    supabase.from("attendance").select("worker_id,status,advance,overtime_hours,site_name,date").gte("date", sixMonthsAgoISO).lte("date", endISO),
-    supabase.from("worker_expenses").select("worker_id,amount,site_name,date").gte("date", sixMonthsAgoISO).lte("date", endISO),
-    supabase.from("payment_history").select("worker_id,amount,site_name,payment_date").gte("payment_date", sixMonthsAgoISO).lte("payment_date", endISO),
+  const [workers, attendance, expenses, payments] = await Promise.all([
+    readAll(() => supabase.from("workers").select("id,name,daily_rate,upi_id,phone,site_name,photo_url").order("id")),
+    readAll(() => supabase.from("attendance").select("worker_id,status,advance,overtime_hours,site_name,date").lte("date", endISO).order("id")),
+    readAll(() => supabase.from("worker_expenses").select("worker_id,amount,site_name,date").lte("date", endISO).order("id")),
+    readAll(() => supabase.from("payment_history").select("worker_id,amount,site_name,payment_date").lte("payment_date", endISO).order("id")),
   ]);
 
-  const workers = (wRes.data || []) as WorkerLite[];
   const byId = new Map(workers.map((w) => [w.id, w]));
 
   const init = (w: WorkerLite): WorkerLedger => ({
@@ -337,10 +313,11 @@ export async function computeWorkerLedger(opts: {
   const acc = new Map<string, WorkerLedger>();
   workers.forEach((w) => acc.set(w.id, init(w)));
 
-  (aRes.data || []).forEach((r: any) => {
+  attendance.forEach((r) => {
     if (!matchesSite(r.site_name)) return;
     const w = byId.get(r.worker_id); if (!w) return;
-    const row = acc.get(w.id)!;
+    const row = acc.get(w.id);
+    if (!row) return;
     const rate = w.daily_rate || 0;
     const earned = earningsFromAtt(r.status, rate, r.overtime_hours);
     const adv = Number(r.advance) || 0;
@@ -358,7 +335,7 @@ export async function computeWorkerLedger(opts: {
     }
   });
 
-  (eRes.data || []).forEach((r: any) => {
+  expenses.forEach((r) => {
     if (!matchesSite(r.site_name)) return;
     const row = acc.get(r.worker_id); if (!row) return;
     const amt = Number(r.amount) || 0;
@@ -366,7 +343,7 @@ export async function computeWorkerLedger(opts: {
     else row.previousBalance += amt;
   });
 
-  (pRes.data || []).forEach((r: any) => {
+  payments.forEach((r) => {
     if (!matchesSite(r.site_name)) return;
     const row = acc.get(r.worker_id); if (!row) return;
     const amt = Number(r.amount) || 0;

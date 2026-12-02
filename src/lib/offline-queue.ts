@@ -1,127 +1,92 @@
-// Offline queue for attendance changes.
-// When the user is offline, attendance entries are saved to localStorage
-// and automatically flushed to Supabase when connection returns.
-
+// Per-account retryable patches. Legacy records are read only for their explicit owner.
 import { supabase } from "@/integrations/supabase/client";
 import type { AttendanceInsert } from "@/lib/supabase-helpers";
 
-const ATTENDANCE_UPDATED_EVENT = "attendance-updated";
-
-function notifyAttendanceUpdated() {
-  try {
-    window.dispatchEvent(new Event(ATTENDANCE_UPDATED_EVENT));
-  } catch {}
-}
-
-const QUEUE_KEY = "hajiri-offline-queue-v1";
-
-export type QueuedAttendance = {
-  id: string; // local id (worker_id + date) — used to dedupe
-  payload: AttendanceInsert;
-  queuedAt: number;
-};
-
-function readQueue(): QueuedAttendance[] {
-  try {
-    const raw = localStorage.getItem(QUEUE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeQueue(items: QueuedAttendance[]) {
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
-  notify();
-}
-
+const LEGACY_KEY = "hajiri-offline-queue-v1";
+type Patch = Omit<AttendanceInsert, "status"> & { status?: AttendanceInsert["status"] };
+export type QueuedAttendance = { id: string; payload: Patch; queuedAt: number; revision?: string };
+let owner: string | null = null;
 const listeners = new Set<() => void>();
-function notify() {
-  listeners.forEach((l) => {
-    try { l(); } catch {}
-  });
+const key = (uid: string) => `hajiri-offline-queue-v2:${uid}`;
+const notify = () => listeners.forEach((fn) => fn());
+export function setQueueUser(uid: string | null) { if (owner !== uid) { owner = uid; notify(); } }
+function parse(storageKey: string): QueuedAttendance[] {
+  try { const value = JSON.parse(localStorage.getItem(storageKey) || "[]"); return Array.isArray(value) ? value : []; }
+  catch { throw new Error("ऑफलाइन हाजिरी पढ़ी नहीं गई; स्थानीय डेटा नहीं बदला गया।"); }
 }
-
-export function subscribeQueue(cb: () => void) {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
+function readQueue(uid: string): QueuedAttendance[] {
+  const current = parse(key(uid)).filter((r) => r.payload?.user_id === uid);
+  const legacy = parse(LEGACY_KEY).filter((r) => r.payload?.user_id === uid && !current.some((c) => c.id === r.id));
+  // Keep the original legacy copy; remember successful legacy IDs per owner.
+  const done: string[] = JSON.parse(localStorage.getItem(`${key(uid)}:legacy-done`) || "[]");
+  return [...legacy.filter((r) => !done.includes(r.id)), ...current];
 }
-
-export function getQueueCount() {
-  return readQueue().length;
-}
-
-export function getQueue() {
-  return readQueue();
-}
-
-const SIMULATE_OFFLINE_KEY = "hajiri-simulate-offline";
-
-export function isSimulatedOffline() {
-  try {
-    return localStorage.getItem(SIMULATE_OFFLINE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function setSimulatedOffline(on: boolean) {
-  try {
-    if (on) localStorage.setItem(SIMULATE_OFFLINE_KEY, "1");
-    else localStorage.removeItem(SIMULATE_OFFLINE_KEY);
-  } catch {}
+function writeQueue(uid: string, items: QueuedAttendance[]) {
+  localStorage.setItem(key(uid), JSON.stringify(items));
   notify();
 }
-
-export function isOnline() {
-  if (isSimulatedOffline()) return false;
-  return typeof navigator === "undefined" ? true : navigator.onLine;
+export function subscribeQueue(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); }
+export function getQueue() { return owner ? readQueue(owner) : []; }
+export function getQueueCount() { return getQueue().length; }
+const SIMULATE_OFFLINE_KEY = "hajiri-simulate-offline";
+export function isSimulatedOffline() { return localStorage.getItem(SIMULATE_OFFLINE_KEY) === "1"; }
+export function setSimulatedOffline(on: boolean) {
+  if (on) localStorage.setItem(SIMULATE_OFFLINE_KEY, "1"); else localStorage.removeItem(SIMULATE_OFFLINE_KEY);
+  notify();
 }
-
-export function enqueueAttendance(payload: AttendanceInsert) {
-  const items = readQueue();
+export function isOnline() { return !isSimulatedOffline() && (typeof navigator === "undefined" || navigator.onLine); }
+export function enqueueAttendance(payload: Patch) {
+  if (!owner || payload.user_id !== owner) throw new Error("हाजिरी के खाते का मिलान नहीं हुआ।");
+  const items = readQueue(owner);
   const id = `${payload.worker_id}__${payload.date}`;
-  // Replace any existing entry for the same worker+date (latest wins).
-  const filtered = items.filter((i) => i.id !== id);
-  filtered.push({ id, payload, queuedAt: Date.now() });
-  writeQueue(filtered);
+  const old = items.find((r) => r.id === id);
+  const patch = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
+  const next = { ...old?.payload, ...patch } as Patch;
+  writeQueue(owner, [...items.filter((r) => r.id !== id), { id, payload: next, queuedAt: Date.now(), revision: crypto.randomUUID() }]);
 }
 
+/** Update only supplied fields: an omitted advance must not become its INSERT default. */
+export async function persistAttendance(payload: Patch) {
+  const { data: auth, error: authError } = await supabase.auth.getUser();
+  if (authError || auth.user?.id !== payload.user_id) throw new Error("हाजिरी सेव करने से पहले अपने खाते में लॉगिन करें।");
+  const { data: existing, error: readError } = await supabase.from("attendance").select("id").eq("user_id", payload.user_id).eq("worker_id", payload.worker_id).eq("date", payload.date).maybeSingle();
+  if (readError) throw readError;
+  const { data: current } = await supabase.auth.getSession();
+  if (current.session?.user.id !== payload.user_id) throw new Error("खाता बदल गया; हाजिरी नहीं भेजी गई।");
+  const { data, error } = existing
+    ? await supabase.from("attendance").update(payload).eq("id", existing.id).eq("user_id", payload.user_id).select().single()
+    : await supabase.from("attendance").insert({ ...payload, status: payload.status ?? "Absent" }).select().single();
+  // A concurrent insertion is not a lost record. Leave it queued for a retry update.
+  if (error) throw error;
+  return data;
+}
 let flushing = false;
-
 export async function flushQueue(): Promise<{ ok: number; failed: number }> {
-  if (flushing) return { ok: 0, failed: 0 };
-  if (!isOnline()) return { ok: 0, failed: 0 };
+  if (flushing || !isOnline()) return { ok: 0, failed: 0 };
+  const { data: auth, error } = await supabase.auth.getUser();
+  if (error || !auth.user) return { ok: 0, failed: 0 };
+  const uid = auth.user.id;
+  setQueueUser(uid);
   flushing = true;
-  let ok = 0;
-  let failed = 0;
+  let ok = 0, failed = 0;
   try {
-    const items = readQueue();
-    if (items.length === 0) return { ok: 0, failed: 0 };
-
-    const remaining: QueuedAttendance[] = [];
-    for (const item of items) {
+    const snapshot = readQueue(uid);
+    for (const item of snapshot) {
+      if (owner !== uid) break;
       try {
-        const { error } = await supabase
-          .from("attendance")
-          .upsert(item.payload, { onConflict: "worker_id,date" });
-        if (error) {
-          failed++;
-          remaining.push(item);
-        } else {
-          ok++;
-        }
-      } catch {
-        failed++;
-        remaining.push(item);
-      }
+        await persistAttendance(item.payload);
+        const latest = readQueue(uid);
+        const remaining = latest.filter((r) => r.id !== item.id || r.revision !== item.revision || r.queuedAt !== item.queuedAt);
+        const doneKey = `${key(uid)}:legacy-done`;
+        const done: string[] = JSON.parse(localStorage.getItem(doneKey) || "[]");
+        localStorage.setItem(doneKey, JSON.stringify([...new Set([...done, item.id])]));
+        writeQueue(uid, remaining);
+        ok++;
+      } catch { failed++; }
     }
-    writeQueue(remaining);
-    if (ok > 0) notifyAttendanceUpdated();
+    if (ok) window.dispatchEvent(new Event("attendance-updated"));
     return { ok, failed };
-  } finally {
-    flushing = false;
-  }
+  } finally { flushing = false; }
 }
+// No authenticated storage is shared across accounts, including initial startup.
+supabase.auth.onAuthStateChange((_event, session) => setQueueUser(session?.user.id ?? null));

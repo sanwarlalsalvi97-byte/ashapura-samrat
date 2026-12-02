@@ -13,13 +13,13 @@ export function timeToMinutes(t?: string | null): number | null {
   return h * 60 + mm;
 }
 
-/** Total hours between in/out (decimal, 2 dp). 0 if invalid or out<=in. */
+/** Total hours between in/out (decimal, 2 dp). 0 if invalid or identical; an earlier OUT is on the next day. */
 export function calcHours(inT?: string | null, outT?: string | null): number {
   const a = timeToMinutes(inT);
   const b = timeToMinutes(outT);
   if (a == null || b == null) return 0;
-  if (b <= a) return 0;
-  return +((b - a) / 60).toFixed(2);
+  if (b === a) return 0;
+  return +(((b - a + 1440) % 1440) / 60).toFixed(2);
 }
 
 /** Split total into { regular, overtime } using 8h standard. */

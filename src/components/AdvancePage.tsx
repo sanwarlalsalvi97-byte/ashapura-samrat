@@ -1,6 +1,7 @@
 import { monthBoundsISO, parseISODate, todayISO, toISODate } from "@/lib/date-utils";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { parseRupeesToPaise } from "@/lib/currency";
 import { getWorkers, markAttendance, type Worker } from "@/lib/supabase-helpers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -147,7 +148,6 @@ export default function AdvancePage() {
       await markAttendance({
         worker_id: deleteTarget.worker_id,
         date: deleteTarget.date,
-        status: (deleteTarget.status as any) || "Present",
         advance: 0,
         site_name: deleteTarget.site_name || w?.site_name || null,
         notes: deleteTarget.notes || null,
@@ -401,26 +401,21 @@ function AdvanceFormDialog({
   }, [open, editing, workers]);
 
   const handleSave = async () => {
-    const amt = parseFloat(amount);
+    const paise = parseRupeesToPaise(amount);
+    const amt = paise === null ? 0 : paise / 100;
+    if (paise !== null && paise % 100 !== 0) return toast({ title: "दशमलव एडवांस अभी सुरक्षित नहीं है", description: "Database में पैसे सुरक्षित करने का सुधार बाकी है; राशि बदली या काटी नहीं गई।", variant: "destructive" });
     if (!workerId) return toast({ title: "मजदूर चुनें", variant: "destructive" });
     if (!amt || amt <= 0) return toast({ title: "राशि दर्ज करें", variant: "destructive" });
 
     setSaving(true);
     try {
       const w = workers.find((x) => x.id === workerId);
-      const { data: existing } = await supabase
-        .from("attendance")
-        .select("status,site_name,notes")
-        .eq("worker_id", workerId)
-        .eq("date", iso(date))
-        .maybeSingle();
       await markAttendance({
         worker_id: workerId,
         date: iso(date),
-        status: (existing?.status as any) || "Present",
         advance: amt,
-        site_name: existing?.site_name || w?.site_name || null,
-        notes: notes || existing?.notes || null,
+        site_name: w?.site_name || null,
+        ...(notes ? { notes } : {}),
       });
       toast({ title: editing ? "✏️ एडवांस अपडेट हुआ" : "✅ एडवांस जोड़ा गया" });
       onOpenChange(false);

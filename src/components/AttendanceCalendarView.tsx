@@ -235,7 +235,6 @@ function DayDetails({ iso, onChanged }: { iso: string; onChanged: () => void }) 
         worker_id: row.worker.id,
         date: iso,
         status: nextStatus,
-        advance: 0,
         site_name: row.site_name?.trim() || row.worker.site_name,
         notes: null,
         gps_status: row.gps_status ?? "OFF",

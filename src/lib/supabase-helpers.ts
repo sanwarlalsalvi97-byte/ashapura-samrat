@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
+import { readAll } from "@/lib/read-all";
 import type { Database } from "@/integrations/supabase/types";
-import { enqueueAttendance, getQueue, isOnline } from "@/lib/offline-queue";
+import { enqueueAttendance, getQueue, isOnline, persistAttendance, setQueueUser } from "@/lib/offline-queue";
 
 export const ATTENDANCE_UPDATED_EVENT = "attendance-updated";
 
@@ -20,13 +21,7 @@ type AttendanceStatus = Database["public"]["Enums"]["attendance_status"];
 export type { Worker, WorkerInsert, Attendance, AttendanceInsert, WorkerRole, AttendanceStatus };
 
 export async function getWorkers() {
-  const { data, error } = await supabase
-    .from("workers")
-    .select("*")
-    .eq("is_active", true)
-    .order("name");
-  if (error) throw error;
-  return data;
+  return readAll(() => supabase.from("workers").select("*").eq("is_active", true).order("id"));
 }
 
 export async function addWorker(worker: Omit<WorkerInsert, "user_id">) {
@@ -89,10 +84,11 @@ export async function getAttendanceByDate(date: string) {
   return Array.from(byWorker.values());
 }
 
-export async function markAttendance(record: Omit<AttendanceInsert, "user_id">) {
+export async function markAttendance(record: Omit<AttendanceInsert, "user_id" | "status"> & { status?: AttendanceStatus }) {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) throw new Error("Not authenticated");
-  const payload: AttendanceInsert = { ...record, user_id: user.id };
+  setQueueUser(user.id);
+  const payload = { ...record, user_id: user.id };
 
   // If offline, queue and return optimistically.
   if (!isOnline()) {
@@ -102,12 +98,7 @@ export async function markAttendance(record: Omit<AttendanceInsert, "user_id">) 
   }
 
   try {
-    const { data, error } = await supabase
-      .from("attendance")
-      .upsert(payload, { onConflict: "worker_id,date" })
-      .select()
-      .single();
-    if (error) throw error;
+    const data = await persistAttendance(payload);
     notifyAttendanceUpdated();
     return data;
   } catch (err: any) {
