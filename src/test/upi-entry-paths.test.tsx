@@ -12,7 +12,7 @@ vi.mock("@/lib/export-utils", () => ({ exportCSV: vi.fn(), exportPDF: vi.fn() })
 vi.mock("@/integrations/supabase/client", () => ({ supabase: {
   auth: { getUser: async () => ({ data: { user: { id: "user" } } }) },
   from: () => {
-    const query = { select: () => query, gte: () => query, lte: () => query, then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve), insert: mocks.insert };
+    const query = { select: () => query, order: () => query, range: () => query, gte: () => query, lte: () => query, then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve), insert: mocks.insert };
     return query;
   },
 } }));

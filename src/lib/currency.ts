@@ -10,3 +10,10 @@ export function formatPaise(paise: number): string {
   if (!Number.isSafeInteger(paise) || paise < 0) throw new Error("Invalid currency amount");
   return `${Math.floor(paise / 100)}.${String(paise % 100).padStart(2, "0")}`;
 }
+/** Integer-backed tables cannot safely store paise before a schema migration. */
+export function parseIntegerRupees(value: string): number {
+  const paise = parseRupeesToPaise(value);
+  if (paise === null || paise <= 0) throw new Error("सही राशि डालें।");
+  if (paise % 100 !== 0) throw new Error("दशमलव राशि अभी Database में सुरक्षित नहीं है; राशि काटी या बदली नहीं गई।");
+  return paise / 100;
+}

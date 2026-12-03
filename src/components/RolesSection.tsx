@@ -1,3 +1,4 @@
+import { useRole } from "@/lib/roles";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -6,6 +7,7 @@ import { toast } from "@/hooks/use-toast";
 import { Shield, UserCog } from "lucide-react";
 
 export default function RolesSection() {
+  const { isAdmin } = useRole();
   const [roles, setRoles] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState<string | null>(null);
@@ -23,7 +25,7 @@ export default function RolesSection() {
   }
 
   async function claim(role: "admin" | "staff") {
-    if (!userId) return;
+    if (!userId || !isAdmin) return;
     if (role === "admin") {
       const { data, error } = await supabase.rpc("claim_initial_admin");
       if (error) {
@@ -67,12 +69,12 @@ export default function RolesSection() {
           <div className="text-xs text-muted-foreground">अभी कोई रोल नहीं</div>
         )}
         <div className="flex gap-2">
-          {!roles.includes("admin") && (
+          {isAdmin && !roles.includes("admin") && (
             <Button size="sm" variant="outline" onClick={() => claim("admin")}>
               <UserCog className="w-4 h-4 mr-1" /> एडमिन बनें
             </Button>
           )}
-          {!roles.includes("staff") && (
+          {isAdmin && !roles.includes("staff") && (
             <Button size="sm" variant="outline" onClick={() => claim("staff")}>
               स्टाफ बनें
             </Button>

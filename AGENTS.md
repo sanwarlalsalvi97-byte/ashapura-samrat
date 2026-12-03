@@ -12,3 +12,10 @@
 - Store sites in the cloud `sites` table with a per-user cache in sites.ts; import device-only legacy sites only after explicit user confirmation and never delete the legacy copy, so accounts sharing a phone cannot inherit each other's sites.
 - Restore operational backups through one same-owner SECURITY INVOKER database transaction, with dependency ordering and active RLS/worker limits; keep storage files and device preferences outside database atomicity to avoid unsafe cross-account restoration claims.
 - Offer sign-in only through Google and email/password; never derive passwords or synthetic emails from phone numbers, so knowing a phone number can never open an account.
+- Persist attendance as owner-validated field patches, not default-filled upserts; attendance-only changes must never overwrite advances and advance-only inserts must never award wages.
+- Keep offline attendance revisions and pending backup files per authenticated owner; remove only the synced revision so concurrent edits and account switches cannot lose records.
+- Read payroll history and report/backup tables with stable-ID pagination and propagate read failures; payment-engine remains the sole financial formula source.
+- Reconcile only explicitly punch-tagged attendance from approved evidence; legacy/manual rows require explicit review, and client retries are not database transactions.
+- Treat captured attendance photos as evidence, never biometric matching; display their storage references separately from backup contents.
+- Use backend roles without implicit grants and reject native bearer-session URLs; fail-closed frontend guards do not replace backend permissions.
+- Record backup completion only after the requested save/upload succeeds for its originating account; older snapshots with missing current IDs must be blocked before restore.

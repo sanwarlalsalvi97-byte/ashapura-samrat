@@ -5,13 +5,14 @@ vi.mock("@/integrations/supabase/client", () => ({ supabase: {
   rpc: mock.rpc, from: mock.from,
 } }));
 vi.mock("@/lib/sites", () => ({ refreshSites: mock.refresh }));
-import { buildBackup, restoreBackup, type BackupPayload } from "@/lib/backup";
+import { buildBackup, restoreBackup, markBackupCompleted, setBackupAccount, savePendingBackup, readPendingBackup, type BackupPayload } from "@/lib/backup";
 const payload = (): BackupPayload => ({ version: 1, app: "AshapuraSamrat", createdAt: "2026-11-02", user: { id: "owner", email: null }, data: { workers: [], sites: [{ name: "साइट", owner_name: "राम" }] }, preferences: { "hajiri-lang": "hi" } });
-beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); mock.rpc.mockResolvedValue({ error: null }); });
+const eq = vi.fn();
+const range = vi.fn();
+const query = { select: () => query, eq, order: () => query, range };
+beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); mock.rpc.mockResolvedValue({ error: null }); eq.mockReturnValue(query); range.mockResolvedValue({ data: [], error: null }); mock.from.mockReturnValue(query); });
 describe("backup integration", () => {
   it("backs up material, punch rows and their office dependencies with owner filtering", async () => {
-    const eq = vi.fn().mockResolvedValue({ data: [], error: null });
-    mock.from.mockReturnValue({ select: () => ({ eq }) });
     const result = await buildBackup();
     for (const table of ["material_entries", "attendance_logs", "office_locations"]) {
       expect(mock.from).toHaveBeenCalledWith(table);
@@ -37,4 +38,44 @@ describe("backup integration", () => {
     await expect(restoreBackup(p)).rejects.toThrow();
     expect(mock.rpc).not.toHaveBeenCalled();
   });
+});
+it("blocks an older backup that would delete a current worker", async () => {
+  range.mockResolvedValueOnce({ data: [{ id: "new-worker" }], error: null });
+  await expect(restoreBackup(payload())).rejects.toThrow("वर्तमान रिकॉर्ड");
+  expect(mock.rpc).not.toHaveBeenCalled();
+});
+it("fails backup on a read error, rather than emitting empty records", async () => {
+  range.mockResolvedValueOnce({ data: null, error: { message: "read failure" } });
+  await expect(buildBackup()).rejects.toThrow("read failure");
+});
+
+it("successful backup time is not set by building a backup", async () => {
+  setBackupAccount("owner");
+  await buildBackup();
+  expect(localStorage.getItem("last-backup-at")).toBeNull();
+  await markBackupCompleted("owner");
+  expect(localStorage.getItem("last-backup-at:owner")).not.toBeNull();
+});
+it("pending backups cannot be read by another account", () => {
+  setBackupAccount("owner");
+  savePendingBackup(JSON.stringify(payload()), "file.json");
+  expect(readPendingBackup()?.name).toBe("file.json");
+  setBackupAccount("other");
+  expect(readPendingBackup()).toBeNull();
+  expect(localStorage.getItem("last-backup-at")).toBeNull();
+  setBackupAccount("owner");
+  expect(readPendingBackup()?.name).toBe("file.json");
+});
+it("backs up 1001 records without truncation and declares photo references only", async () => {
+  range.mockResolvedValueOnce({ data: Array.from({ length: 1000 }, (_, i) => ({ id: `w${i}` })), error: null });
+  range.mockResolvedValueOnce({ data: [{ id: "w1000" }], error: null });
+  const result = await buildBackup();
+  expect(result.data.workers).toHaveLength(1001);
+  expect(result.storageFiles).toContain("फोटो फाइलें");
+});
+
+it("a completed upload for an old account cannot mark another account's backup successful", async () => {
+  setBackupAccount("owner");
+  await expect(markBackupCompleted("other")).rejects.toThrow("खाता बदल");
+  expect(localStorage.getItem("last-backup-at")).toBeNull();
 });

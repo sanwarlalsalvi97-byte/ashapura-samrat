@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, useRef, type ReactNode } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
 export type AppRole = "admin" | "worker" | "staff";
@@ -9,15 +9,8 @@ export function setPendingSignupRole(role: "admin" | "worker") {
   try { localStorage.setItem(PENDING_ROLE_KEY, role); } catch { /* ignore */ }
 }
 
-function readPendingRole(): "admin" | "worker" | null {
-  try {
-    const v = localStorage.getItem(PENDING_ROLE_KEY);
-    return v === "admin" || v === "worker" ? v : null;
-  } catch { return null; }
-}
-
 interface RoleCtx {
-  role: AppRole;
+  role: AppRole | null;
   isAdmin: boolean;
   isWorker: boolean;
   /** Worker accounts are strictly read-only. */
@@ -27,42 +20,34 @@ interface RoleCtx {
 }
 
 const Ctx = createContext<RoleCtx>({
-  role: "admin",
-  isAdmin: true,
+  role: null,
+  isAdmin: false,
   isWorker: false,
-  readOnly: false,
+  readOnly: true,
   loading: true,
   reload: () => {},
 });
 
 export function RoleProvider({ children }: { children: ReactNode }) {
-  const [role, setRole] = useState<AppRole>("admin");
+  const [role, setRole] = useState<AppRole | null>(null);
   const [loading, setLoading] = useState(true);
+  const request = useRef(0);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
 
     const load = async () => {
+      const version = ++request.current;
       setLoading(true);
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { if (!cancelled) { setRole("admin"); setLoading(false); } return; }
+      if (!user) { if (!cancelled && version === request.current) { setRole(null); setLoading(false); } return; }
 
-      let { data } = await supabase.from("user_roles").select("role").eq("user_id", user.id);
-      let roles = (data || []).map((r) => r.role as AppRole);
+      const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", user.id);
+      const roles = error ? [] : (data || []).map((r) => r.role);
 
-      // First login after signup: claim the role the user picked.
-      if (roles.length === 0) {
-        const pending = readPendingRole() ?? "admin";
-        const { error } = await supabase.from("user_roles").insert({ user_id: user.id, role: pending });
-        if (!error) {
-          roles = [pending];
-          try { localStorage.removeItem(PENDING_ROLE_KEY); } catch { /* ignore */ }
-        }
-      }
-
-      if (cancelled) return;
-      setRole(roles.includes("worker") && !roles.includes("admin") ? "worker" : roles.includes("admin") ? "admin" : roles[0] ?? "admin");
+      if (cancelled || version !== request.current) return;
+      setRole(roles.includes("admin") ? "admin" : roles.includes("worker") ? "worker" : roles.includes("staff") ? "staff" : null);
       setLoading(false);
     };
 
@@ -72,10 +57,14 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     // otherwise a worker signing in keeps the default admin (editable) UI.
     const { data: sub } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT") {
-        if (!cancelled) { setRole("admin"); setLoading(false); }
+        request.current++;
+        if (!cancelled) { setRole(null); setLoading(false); }
         return;
       }
       if (event === "SIGNED_IN" || event === "INITIAL_SESSION" || event === "USER_UPDATED") {
+        request.current++;
+        setRole(null);
+        setLoading(true);
         // defer to avoid calling supabase inside the auth callback
         setTimeout(() => { if (!cancelled) void load(); }, 0);
       }
@@ -90,9 +79,9 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     <Ctx.Provider
       value={{
         role,
-        isAdmin: !isWorker,
+        isAdmin: role === "admin",
         isWorker,
-        readOnly: isWorker,
+        readOnly: role !== "admin",
         loading,
         reload: () => setTick((t) => t + 1),
       }}

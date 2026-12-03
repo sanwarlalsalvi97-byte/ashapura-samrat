@@ -35,13 +35,18 @@
 - [x] Verify Material Entry save, readback, filters, and responsive layout.
 - [x] Standardize editable fields on the full multilingual text keyboard while preserving secure and picker controls.
 
-## Fix all identified issues (18 Nov 2026) — Pro Yearly untouched
-- [ ] Attendance save keeps same-day advance; advance never auto-marks Present
-- [ ] GPS punch reject/approve updates attendance correctly
-- [ ] Offline attendance queue per-user, safe retry, no merge loss
-- [ ] Payment engine: full previous balance, pagination, clear read errors, overnight shift hours
-- [ ] Reports: SiteWiseReport counts, read errors not shown as ₹0, Pay Salary prefill
-- [ ] Google web redirect_uri_mismatch
-- [ ] Account security: deep-link session check, logout cache clear, no default admin/staff escalation, worker link verification
-- [ ] Backup: last-backup time only after success, photo status, restore migration file status
-- [ ] Basic 50-worker limit (if confirmed), decimal advance/cashbook, face-verify wording, Error Boundary
+## Fix all identified issues — Pro Yearly untouched
+- [x] Attendance-only saves preserve advances; advance-only writes do not create Present/full-day wages. No old records changed.
+- [x] Per-owner offline queue, merged field patches, revision-safe removal, retry and owner/worker validation; tested.
+- [x] Full historical ledger, >1000 pagination, read failures as errors, overnight hours; financial rules unchanged.
+- [x] Site attendance counts, report error states, exact salary/UPI prefill and confirmation; real signed-in report checked read-only.
+- [x] Native deep links reject supplied sessions; logout/account switches clear Premium/trial hints and remount screens; no default Admin/staff elevation in app.
+- [x] New pending/rejected punches cannot award wages; tagged rows recomputed from approved logs; photo capture no longer labelled face matching.
+- [x] Backup pagination, owner-scoped pending files/success timestamp, photo-reference disclosure; existing atomic restore/migration confirmed; preflight blocks snapshots missing current IDs.
+- [x] Basic's confirmed 50-worker rule guarded in app; integer-backed amounts reject decimals instead of silently truncating; Error Boundary added.
+- [x] Web Google uses existing managed helper and same-origin public return; provider already enabled, no credentials changed; native sign-in code untouched.
+- [ ] Complete/verify real website Google sign-in — no provider completion in browser check; custom OAuth callback/Console configuration not verified, and credentials cannot be changed in this request.
+- [ ] Atomic GPS review + safe handling of legacy/manual punched rows — needs database transaction/provenance support; user explicitly declined Database changes.
+- [ ] Server-enforced Basic worker cap, decimal storage, verified worker linking and protection against self-claimed roles — requires Database changes; user explicitly declined them. App linking is disabled, not server RPC removal.
+- [ ] Server merge-only restore protecting concurrent records — existing replace-style transaction retained; client preflight reduces accidental loss but is not an atomic concurrency guarantee. User declined Database changes.
+- [ ] Native/Play/UPI device and production restore verification — no phone/test track available; no real operational writes permitted/performed.

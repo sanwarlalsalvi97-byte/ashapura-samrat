@@ -9,6 +9,7 @@ const { signInWithPassword, signInWithOAuth } = vi.hoisted(() => ({
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: { auth: { signInWithPassword, signInWithOAuth, signUp: vi.fn(), resend: vi.fn(), resetPasswordForEmail: vi.fn() } },
 }));
+vi.mock("@/integrations/lovable", () => ({ lovable: { auth: { signInWithOAuth: (...args: unknown[]) => signInWithOAuth(...args) } } }));
 vi.mock("@/lib/native", () => ({ nativeGoogleLogin: vi.fn() }));
 vi.mock("@/lib/roles", () => ({ setPendingSignupRole: vi.fn() }));
 vi.mock("@/assets/logo.png", () => ({ default: "logo.png" }));
@@ -34,7 +35,7 @@ describe("Sign-in page without phone login", () => {
   it("keeps Google sign-in", () => {
     render(<Auth />);
     fireEvent.click(screen.getByRole("button", { name: /Google/ }));
-    expect(signInWithOAuth).toHaveBeenCalledWith(expect.objectContaining({ provider: "google" }));
+    expect(signInWithOAuth).toHaveBeenCalledWith("google", { redirect_uri: window.location.origin });
   });
 
   it("keeps email sign-in using the typed email and password only", async () => {

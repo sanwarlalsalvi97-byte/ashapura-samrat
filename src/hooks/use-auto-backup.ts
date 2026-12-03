@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { backupFilename, buildBackup, clearPendingBackup, encryptBackup, readPendingBackup, savePendingBackup } from "@/lib/backup";
+import { backupFilename, backupOwner, buildBackup, markBackupCompleted, clearPendingBackup, encryptBackup, readPendingBackup, savePendingBackup } from "@/lib/backup";
 import { toast } from "@/hooks/use-toast";
 import { isGoogleDriveConnected, uploadBackupToGoogleDrive } from "@/lib/google-drive-backup";
 
@@ -82,10 +82,10 @@ export function useAutoBackup(enabled: boolean) {
       try {
         if (!(await isGoogleDriveConnected())) return;
         await uploadBackupToGoogleDrive(pending.name, pending.text, false);
-        clearPendingBackup();
+        clearPendingBackup(pending.text);
         const at = new Date().toISOString();
         writeStorage(window.localStorage, AUTO_BACKUP_LAST_RUN_KEY, at);
-        writeStorage(window.localStorage, LAST_BACKUP_KEY, at);
+        await markBackupCompleted(backupOwner(pending.text));
         window.dispatchEvent(new CustomEvent("auto-backup-completed", { detail: { at } }));
         toast({ title: "✅ दैनिक बैकअप Google Drive में सेव हो गया" });
       } catch {
@@ -128,10 +128,13 @@ export function useAutoBackup(enabled: boolean) {
           }
         } else {
           savePendingBackup(text, name);
+          writeStorage(window.localStorage, AUTO_BACKUP_LAST_RUN_KEY, new Date().toISOString());
+          toast({ title: "ऑफलाइन बैकअप लंबित है; सफल बैकअप का समय नहीं बदला गया।" });
+          return;
         }
         const at = new Date().toISOString();
         writeStorage(window.localStorage, AUTO_BACKUP_LAST_RUN_KEY, at);
-        writeStorage(window.localStorage, LAST_BACKUP_KEY, at);
+        await markBackupCompleted(payload.user.id);
         window.dispatchEvent(new CustomEvent("auto-backup-completed", { detail: { at } }));
         toast({ title: navigator.onLine ? "✅ दैनिक बैकअप सेव हो गया / Daily backup saved" : "ऑफलाइन बैकअप तैयार है / Offline backup queued" });
       } catch (err: any) {

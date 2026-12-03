@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ user: vi.fn(), invoke: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { auth: { getUser: mocks.user }, functions: { invoke: mocks.invoke } } }));
-import { isPremium, verifyAndActivatePurchase } from "@/lib/premium";
+import { isPremium, verifyAndActivatePurchase, setPremiumAccount, getTrial, canAddWorker } from "@/lib/premium";
 beforeEach(() => {
   localStorage.clear();
   vi.resetAllMocks();
@@ -29,4 +29,22 @@ it("requires authentication before verification", async () => {
 it("activates only a successful same-account verification", async () => {
   expect((await verifyAndActivatePurchase({ productId: "basic_plan", purchaseToken: "fixture-token" })).premium).toBe(true);
   expect(isPremium()).toBe(true);
+});
+it("logout clears the old Premium, receipt and trial hints", async () => {
+  await verifyAndActivatePurchase({ productId: "basic_plan", purchaseToken: "fixture-token" });
+  localStorage.setItem("as_trial_v1", JSON.stringify({ trialEndsAt: "2099-01-01" }));
+  setPremiumAccount(null);
+  expect(isPremium()).toBe(false);
+  expect(getTrial().known).toBe(false);
+  expect(localStorage.getItem("as_premium_receipt_v1")).toBeNull();
+});
+it("a different account cannot inherit Premium", async () => {
+  await verifyAndActivatePurchase({ productId: "basic_plan", purchaseToken: "fixture-token" });
+  setPremiumAccount("account-b");
+  expect(isPremium()).toBe(false);
+});
+it("Basic's client guard allows the 50th but not the 51st worker", async () => {
+  await verifyAndActivatePurchase({ productId: "basic_plan", purchaseToken: "fixture-token" });
+  expect(canAddWorker(49)).toBe(true);
+  expect(canAddWorker(50)).toBe(false);
 });

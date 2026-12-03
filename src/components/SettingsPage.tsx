@@ -33,7 +33,7 @@ import { isSimulatedOffline, setSimulatedOffline } from "@/lib/offline-queue";
 import { getGroupingMode, setGroupingMode, type GroupingMode } from "@/lib/grouping-prefs";
 import RolesSection from "./RolesSection";
 import { isPinEnabled, setPin as savePin, removePin, lock as lockApp } from "@/lib/pin-lock";
-import { buildBackup, encryptBackup, decryptBackup, previewEnvelope, restoreBackup, backupFilename, downloadText, savePendingBackup, readPendingBackup, clearPendingBackup, type BackupPayload } from "@/lib/backup";
+import { backupOwner, markBackupCompleted, buildBackup, encryptBackup, decryptBackup, previewEnvelope, restoreBackup, backupFilename, downloadText, savePendingBackup, readPendingBackup, clearPendingBackup, type BackupPayload } from "@/lib/backup";
 import { clearAllCaches, resetAllUserData } from "@/lib/reset-app";
 import { downloadLatestBackupFromGoogleDrive, uploadBackupToGoogleDrive } from "@/lib/google-drive-backup";
 import { AUTO_BACKUP_FREQ_KEY, dispatchAutoBackupSettingsChanged } from "@/hooks/use-auto-backup";
@@ -95,11 +95,11 @@ export default function SettingsPage({ onNavigate }: SettingsPageProps = {}) {
 
   // Auto-flush pending backup when back online
   useEffect(() => {
-    const onOnline = () => {
+    const onOnline = async () => {
       const p = readPendingBackup();
       if (!p) return;
-      downloadText(p.name, p.text);
-      clearPendingBackup();
+      try { await downloadText(p.name, p.text); await markBackupCompleted(backupOwner(p.text)); } catch { return; }
+      clearPendingBackup(p.text);
       setPending(null);
       toast({ title: t("बैकअप डाउनलोड हो गया / Backup downloaded", "Backup downloaded") });
     };
@@ -332,10 +332,7 @@ export default function SettingsPage({ onNavigate }: SettingsPageProps = {}) {
     const p = await buildBackup();
     const text = await encryptBackup(p);
     const name = backupFilename();
-    const now = new Date().toISOString();
-    localStorage.setItem("last-backup-at", now);
-    setLastBackupAt(now);
-    return { text, name };
+    return { text, name, ownerId: p.user.id };
   };
 
   useEffect(() => {
@@ -777,9 +774,10 @@ export default function SettingsPage({ onNavigate }: SettingsPageProps = {}) {
               onClick={async () => {
                 setBusy("backup");
                 try {
-                  const { text, name } = await createEncryptedBackup();
+                  const { text, name, ownerId } = await createEncryptedBackup();
                   if (navigator.onLine) {
-                    downloadText(name, text);
+                    await downloadText(name, text);
+                    await markBackupCompleted(ownerId);
                   } else {
                     savePendingBackup(text, name);
                     setPending(readPendingBackup());
@@ -826,8 +824,9 @@ export default function SettingsPage({ onNavigate }: SettingsPageProps = {}) {
               onClick={async () => {
                 setBusy("drive-backup");
                 try {
-                  const { text, name } = await createEncryptedBackup();
+                  const { text, name, ownerId } = await createEncryptedBackup();
                   await uploadBackupToGoogleDrive(name, text);
+                  await markBackupCompleted(ownerId);
                   toast({ title: t("✅ Google Drive में बैकअप सेव", "✅ Backup saved to Google Drive") });
                 } catch (e: any) {
                   toast({ title: t("Google Drive गलती", "Google Drive error"), description: e.message, variant: "destructive" });
@@ -947,8 +946,8 @@ export default function SettingsPage({ onNavigate }: SettingsPageProps = {}) {
 
           <p className="text-[11px] text-muted-foreground border-t border-border pt-2">
             {t(
-              "Google Drive बैकअप निजी “Ashapura Samrat Backup” folder में सेव होगा।",
-              "Google Drive backups are saved in the private “Ashapura Samrat Backup” folder."
+              "Google Drive बैकअप निजी folder में सेव होगा। फोटो फाइलें शामिल नहीं हैं—केवल उनके संदर्भ हैं।",
+              "Google Drive backups contain photo references only, not the photo files."
             )}
           </p>
         </CardContent>

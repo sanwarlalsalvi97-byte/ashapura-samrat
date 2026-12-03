@@ -85,8 +85,9 @@ export async function getAttendanceByDate(date: string) {
 }
 
 export async function markAttendance(record: Omit<AttendanceInsert, "user_id" | "status"> & { status?: AttendanceStatus }) {
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) throw new Error("Not authenticated");
+  const { data: session } = await supabase.auth.getSession();
+  const user = session.session?.user;
+  if (!user) throw new Error("लॉगिन करें।");
   setQueueUser(user.id);
   const payload = { ...record, user_id: user.id };
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Toaster as Sonner } from "@/components/ui/sonner";
@@ -6,8 +6,9 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
-import { supabase } from "@/integrations/supabase/client";
-import { Capacitor } from "@capacitor/core";
+import { appLinkRoute } from "@/lib/app-link-route";
+import AppErrorBoundary from "@/components/AppErrorBoundary";
+import { toast } from "@/hooks/use-toast";
 import Index from "./pages/Index.tsx";
 import NotFound from "./pages/NotFound.tsx";
 import ResetPassword from "./pages/ResetPassword.tsx";
@@ -26,80 +27,25 @@ import { AppLinksDiagnostic } from "./components/AppLinksDiagnostic";
 const queryClient = new QueryClient();
 
 const App = () => {
-  const [showAppRedirect, setShowAppRedirect] = useState(false);
-  const [deepLinkUrl, setDeepLinkUrl] = useState("");
-
-   useEffect(() => {
-    // Native App Scheme & Deep Link Interceptor
-    const listener = CapacitorApp.addListener("appUrlOpen", async (data) => {
-      // 1. ओपन कस्टम टैब/ब्राउज़र को तुरंत बंद करें
-      try {
-        await Browser.close();
-      } catch (e) {}
-
-      // 2. यूआरएल से OAuth टोकन निकालें
-      const rawUrl = data.url;
-      if (
-        rawUrl.includes("ashapurasamrat") ||
-        rawUrl.includes("google-auth") ||
-        rawUrl.includes("access_token")
-      ) {
-        const hashIndex = rawUrl.indexOf("#");
-        const queryIndex = rawUrl.indexOf("?");
-        const hashOrQuery =
-          hashIndex !== -1
-            ? rawUrl.substring(hashIndex)
-            : queryIndex !== -1
-            ? rawUrl.substring(queryIndex)
-            : "";
-
-        if (hashOrQuery) {
-          const params = new URLSearchParams(hashOrQuery.replace("#", "?"));
-          const accessToken = params.get("access_token");
-          const refreshToken = params.get("refresh_token");
-
-          if (accessToken && refreshToken) {
-            await supabase.auth.setSession({
-              access_token: accessToken,
-              refresh_token: refreshToken,
-            });
-            window.location.href = "/app";
-          }
-        }
+  useEffect(() => {
+    const listener = CapacitorApp.addListener("appUrlOpen", async ({ url }) => {
+      const route = appLinkRoute(url);
+      if (!route) {
+        toast({ title: "यह लॉगिन लिंक स्वीकार नहीं किया गया", description: "ऐप में Google या ईमेल से सुरक्षित लॉगिन करें।", variant: "destructive" });
+        return;
       }
+      try { await Browser.close(); } catch { /* browser may already be closed */ }
+      window.location.assign(route);
     });
-
-    // Web Browser Fallback
-    const hash = window.location.hash;
-    if (!Capacitor.isNativePlatform() && hash && hash.includes("access_token")) {
-      const targetAppUri = `ashapurasamrat://google-auth${hash}`;
-      setDeepLinkUrl(targetAppUri);
-      setShowAppRedirect(true);
-      window.location.href = targetAppUri;
-    }
-
-    return () => {
-      listener.then((l) => l.remove());
-    };
+    return () => { void listener.then((l) => l.remove()); };
   }, []);
-  
+
   return (
+    <AppErrorBoundary>
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Toaster />
         <Sonner />
-        {showAppRedirect && (
-          <div className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-background p-6 text-center">
-            <h2 className="text-xl font-bold mb-2">लॉगिन सफल रहा!</h2>
-            <p className="text-muted-foreground text-sm mb-6">ऐप में वापस जाने के लिए नीचे दिए गए बटन पर टैप करें।</p>
-            <a
-              href={deepLinkUrl}
-              className="w-full max-w-xs bg-primary text-primary-foreground font-bold py-3 px-6 rounded-xl shadow-lg block"
-            >
-              Ashapura Samrat ऐप खोलें
-            </a>
-          </div>
-        )}
         <BrowserRouter>
           <AuthRedirectHandler />
           <Routes>
@@ -122,6 +68,7 @@ const App = () => {
         </BrowserRouter>
       </TooltipProvider>
     </QueryClientProvider>
+    </AppErrorBoundary>
   );
 };
 

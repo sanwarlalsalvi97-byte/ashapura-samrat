@@ -70,7 +70,7 @@ export default function FaceScanDialog({ open, onOpenChange, onCaptured }: Props
     <Dialog open={open} onOpenChange={(v) => { if (!v) stop(); onOpenChange(v); }}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle className="text-base">फेस स्कैन हाजिरी</DialogTitle>
+          <DialogTitle className="text-base">हाजिरी फोटो</DialogTitle>
         </DialogHeader>
 
         <div className="space-y-3">
@@ -104,7 +104,7 @@ export default function FaceScanDialog({ open, onOpenChange, onCaptured }: Props
             </Button>
           )}
           <p className="text-center text-[11px] text-muted-foreground">
-            फोटो के साथ GPS लोकेशन और समय अपने आप सेव होगा।
+            यह केवल हाजिरी फोटो है, वास्तविक चेहरा मिलान नहीं। GPS और समय साथ सेव होते हैं।
           </p>
         </div>
       </DialogContent>

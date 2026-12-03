@@ -1,3 +1,4 @@
+import { reconcilePunchAttendance } from "@/lib/punch-attendance";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -114,8 +115,8 @@ export default function PunchAttendancePage() {
     if (accuracyPoor && accuracy != null) {
       list.push(`GPS सटीकता कमज़ोर है (±${Math.round(accuracy)}m) — ${ACCURACY_LIMIT_M}m से ज़्यादा।`);
     }
-    if (faceRequired && !facePhoto && !faceVerified) {
-      list.push("फेस स्कैन ज़रूरी है, पर वेरिफाई नहीं हुआ।");
+    if (faceRequired && !facePhoto) {
+      list.push("हाजिरी फोटो ज़रूरी है, पर ली नहीं गई।");
     }
     return list;
   }, [distance, radius, accuracyPoor, accuracy, faceRequired, facePhoto, faceVerified]);
@@ -144,7 +145,7 @@ export default function PunchAttendancePage() {
       const reasons: string[] = [];
       if (distance > radius) reasons.push(`GPS out of range (${Math.round(distance)}m > ${radius}m)`);
       if (accuracyPoor && accuracy != null) reasons.push(`Low GPS accuracy (±${Math.round(accuracy)}m)`);
-      if (faceRequired && !shot && !faceVerified) reasons.push("Face scan required but not verified");
+      if (faceRequired && !shot) reasons.push("Face scan required but not verified");
       const suspicious = reasons.length > 0;
 
       const { error: logErr } = await supabase.from("attendance_logs").insert({
@@ -158,7 +159,7 @@ export default function PunchAttendancePage() {
         longitude: coords.longitude,
         distance_meters: Math.round(distance),
         accuracy_meters: accuracy != null ? Math.round(accuracy) : null,
-        face_verified: !!shot || faceVerified,
+        face_verified: false,
         photo_url: photoPath,
         site_name: worker?.site_name ?? null,
         is_suspicious: suspicious,
@@ -168,45 +169,15 @@ export default function PunchAttendancePage() {
       if (logErr) throw logErr;
       setFacePhoto(null);
 
-      // Mirror into the main हाजिरी sheet immediately — attendance is never blocked.
-      // Suspicious punches are still flagged so admins can audit/reject them later.
-      if (type === "in") {
-
-
-        if (today) {
-          const total = calcHours(t, today.out_time);
-          const { overtime } = splitOT(total);
-          await supabase.from("attendance").update({
-            in_time: t, total_hours: total, overtime_hours: overtime,
-          }).eq("id", today.id);
-        } else {
-          await supabase.from("attendance").insert({
-            user_id: uid, worker_id: workerId, date, status: "Present",
-            in_time: t, site_name: worker?.site_name ?? null,
-          });
-        }
-      } else {
-        const inT = today?.in_time ?? null;
-        const total = calcHours(inT, t);
-        const { overtime } = splitOT(total);
-        if (today) {
-          await supabase.from("attendance").update({
-            out_time: t, total_hours: total, overtime_hours: overtime,
-          }).eq("id", today.id);
-        } else {
-          await supabase.from("attendance").insert({
-            user_id: uid, worker_id: workerId, date, status: "Present",
-            out_time: t, site_name: worker?.site_name ?? null,
-          });
-        }
-      }
+      // Pending/rejected punches are evidence only and cannot add wages.
+      if (!suspicious) await reconcilePunchAttendance(workerId, date);
 
       toast({
         title: suspicious
           ? (type === "in" ? "पंच इन सेव — फ्लैग किया गया ⚠️" : "पंच आउट सेव — फ्लैग किया गया ⚠️")
           : (type === "in" ? "पंच इन हो गया ✅" : "पंच आउट हो गया ✅"),
         description: suspicious
-          ? `हाजिरी लग गई • ${fmt12(t)} — एडमिन बाद में समीक्षा करेगा।`
+          ? `${fmt12(t)} — समीक्षा बाकी है; हाजिरी और मजदूरी नहीं जोड़ी गई।`
           : `${fmt12(t)} • ${fmtDistance(distance)} ऑफिस से`,
       });
 
@@ -273,7 +244,7 @@ export default function PunchAttendancePage() {
               </p>
               {accuracyPoor && (
                 <p className="text-xs text-destructive font-medium">
-                  GPS सटीकता कमज़ोर (±{Math.round(accuracy!)}m) — खुली जगह पर जाकर रिफ्रेश करें।
+                  GPS सटीकता कमज़ोर (±{Math.round(accuracy ?? 0)}m) — खुली जगह पर जाकर रिफ्रेश करें।
                 </p>
               )}
               {office && distance != null && (
@@ -333,7 +304,7 @@ export default function PunchAttendancePage() {
             <div className="flex items-center gap-2 text-sm">
               <ScanFace className="w-4 h-4 text-muted-foreground" />
               <div>
-                <p className="font-medium">फेस स्कैन हाजिरी {faceRequired ? "(ज़रूरी)" : "(वैकल्पिक)"}</p>
+                <p className="font-medium">हाजिरी फोटो हाजिरी {faceRequired ? "(ज़रूरी)" : "(वैकल्पिक)"}</p>
                 <p className="text-[11px] text-muted-foreground">फोटो + GPS + समय एक साथ सेव</p>
               </div>
             </div>
@@ -341,7 +312,7 @@ export default function PunchAttendancePage() {
               checked={scanOn}
               disabled={faceRequired}
               onCheckedChange={(v) => { setUseFaceScan(v); if (!v) setFacePhoto(null); }}
-              aria-label="फेस स्कैन हाजिरी चालू करें"
+              aria-label="हाजिरी फोटो हाजिरी चालू करें"
             />
           </div>
 
@@ -379,7 +350,7 @@ export default function PunchAttendancePage() {
             onOpenChange={(v) => { setFaceOpen(v); if (!v) setPendingType(null); }}
             onCaptured={(blob) => {
               setFacePhoto(blob);
-              setFaceVerified(true);
+              setFaceVerified(false);
               const type = pendingType;
               setPendingType(null);
               if (type) void punch(type, blob);
@@ -398,7 +369,7 @@ export default function PunchAttendancePage() {
                       {warnings.map((w) => <li key={w}>{w}</li>)}
                     </ul>
                     <p>
-                      हाजिरी तुरंत लग जाएगी — पर यह एंट्री <strong>संदिग्ध (Flagged)</strong> मार्क होगी
+                      हाजिरी और मजदूरी मंजूरी के बाद ही जुड़ेंगी — यह एंट्री <strong>संदिग्ध (Flagged)</strong> मार्क होगी
                       और एडमिन बाद में समीक्षा कर सकेगा।
                     </p>
 

@@ -1,3 +1,4 @@
+import { backupOwner } from "@/lib/backup";
 import { supabase } from "@/integrations/supabase/client";
 
 const CONNECTOR_ID = "google_drive";
@@ -84,9 +85,13 @@ export async function uploadBackupToGoogleDrive(
   interactive = true,
 ): Promise<{ id: string; name: string }> {
   if (!(await ensureConnected(interactive))) throw new Error("Google Drive पहले Settings में जोड़ें");
+  const { data: auth } = await supabase.auth.getUser();
+  if (auth.user?.id !== backupOwner(fileText)) throw new Error("बैकअप दूसरे खाते का है; Drive में नहीं भेजा गया।");
   let result = await invoke({ action: "upload", name: filename, text: fileText });
   if (result.reconnectRequired && interactive) {
     await connectGoogleDrive();
+    const { data: current } = await supabase.auth.getUser();
+    if (current.user?.id !== auth.user.id) throw new Error("खाता बदल गया; Drive अपलोड रोका गया।");
     result = await invoke({ action: "upload", name: filename, text: fileText });
   }
   if (!result.id || !result.name) throw new Error("Google Drive upload पूरा नहीं हुआ");

@@ -28,21 +28,7 @@ export type LinkResult =
 
 /** Claim a worker record using the 4-digit worker code + registered phone number. */
 export async function linkWorkerAccount(workerCode: string, phone: string): Promise<LinkResult> {
-  const code = workerCode.replace(/\D/g, "");
-  const digits = phone.replace(/\D/g, "");
-  if (code.length < 3) return { ok: false, message: "सही 4-अंकों का मजदूर कोड डालें।" };
-  if (digits.length < 10) return { ok: false, message: "10 अंकों का मोबाइल नंबर डालें।" };
-
-  const { data, error } = await supabase.rpc("link_worker_account", {
-    _worker_code: code,
-    _phone: digits,
-  });
-  if (error) return { ok: false, message: error.message };
-  if (!data) {
-    return {
-      ok: false,
-      message: "कोड या मोबाइल नंबर मेल नहीं खाया, या यह कोड पहले से किसी खाते से जुड़ा है। ठेकेदार से सही कोड लें।",
-    };
-  }
-  return { ok: true, workerId: data as string };
+  // Fail closed until the backend supports owner approval or a verified invitation.
+  void workerCode; void phone;
+  return { ok: false, message: "केवल कोड और फोन से खाता जोड़ना बंद है। ठेकेदार द्वारा सुरक्षित अनुमोदन की सुविधा अभी उपलब्ध नहीं है।" };
 }

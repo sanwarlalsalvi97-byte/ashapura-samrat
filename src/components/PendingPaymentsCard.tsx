@@ -20,16 +20,20 @@ type Props = {
 
 export default function PendingPaymentsCard({ startISO, endISO, monthLabel, siteFilter = null }: Props) {
   const [rows, setRows] = useState<WorkerPayment[]>([]);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [payTarget, setPayTarget] = useState<WorkerPayment | null>(null);
 
   useEffect(() => {
     let alive = true;
     const load = async () => {
+      setError(null);
+      try {
       const res = await computeWorkerPayments({ startISO, endISO, siteFilter });
       if (!alive) return;
       setRows(res.rows.filter((r) => r.outstanding > 0));
-      setLoading(false);
+      } catch { if (alive) setError("बकाया नहीं पढ़ा गया। शून्य न मानें; दोबारा खोलें।"); }
+      finally { if (alive) setLoading(false); }
     };
     setLoading(true);
     load();
@@ -45,7 +49,7 @@ export default function PendingPaymentsCard({ startISO, endISO, monthLabel, site
       toast.error("कृपया पहले लॉग इन करें");
       return;
     }
-    const amount = Math.round(r.outstanding);
+    const amount = r.outstanding;
     if (amount <= 0) return;
 
     const todayISO =toISODate(new Date());
@@ -76,7 +80,7 @@ export default function PendingPaymentsCard({ startISO, endISO, monthLabel, site
         <span className="text-[11px] text-muted-foreground">{monthLabel}</span>
       </div>
 
-      <div className="flex items-baseline justify-between mb-3">
+      {!error && !loading && <div className="flex items-baseline justify-between mb-3">
         <span className="text-xs font-semibold text-muted-foreground">
           {rows.length} मजदूरों का बकाया
         </span>
@@ -85,7 +89,8 @@ export default function PendingPaymentsCard({ startISO, endISO, monthLabel, site
         </span>
       </div>
 
-      {loading ? (
+      }
+      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : loading ? (
         <div className="text-center text-xs text-muted-foreground py-3">लोड हो रहा है...</div>
       ) : rows.length === 0 ? (
         <div className="text-sm text-muted-foreground text-center py-3">

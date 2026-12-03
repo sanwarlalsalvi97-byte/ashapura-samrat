@@ -1,6 +1,7 @@
+import { readAll } from "@/lib/read-all";
 import { monthBoundsISO, todayISO } from "@/lib/date-utils";
 import { useRole } from "@/lib/roles";
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { deleteWorkerMonthAttendance, getWorkers, getContractors, type Worker, type Contractor } from "@/lib/supabase-helpers";
 import { getGroupingMode, resolveGroupLabel } from "@/lib/grouping-prefs";
@@ -60,25 +61,34 @@ export default function ReportPage() {
   const [sitePay, setSitePay] = useState<{ amount: number; site_name: string | null }[]>([]);
   const [allWorkers, setAllWorkers] = useState<Worker[]>([]);
   const { readOnly } = useRole();
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [siteError, setSiteError] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const ledgerVersion = useRef(0);
+  const siteVersion = useRef(0);
   const [payTarget, setPayTarget] = useState<WorkerLedger | null>(null);
 
   const loadSiteData = useCallback(async () => {
+    const version = ++siteVersion.current;
+    setSiteError("साइट रिपोर्ट पढ़ी जा रही है…");
     try {
       const { startISO: startDate, endISO: endDate } = monthBoundsISO(year, month - 1);
       const [a, c, e, p, w] = await Promise.all([
-        supabase.from("attendance").select("status, advance, site_name, worker_id, workers(name, daily_rate)").gte("date", startDate).lte("date", endDate),
-        supabase.from("cashbook").select("amount, site_name, type").gte("date", startDate).lte("date", endDate),
-        supabase.from("worker_expenses").select("amount, site_name").gte("date", startDate).lte("date", endDate),
-        supabase.from("payment_history").select("amount, site_name").gte("payment_date", startDate).lte("payment_date", endDate),
-        getWorkers().catch(() => [] as Worker[]),
+        readAll(() => supabase.from("attendance").select("status, advance, site_name, worker_id, workers(name, daily_rate)").gte("date", startDate).lte("date", endDate).order("id")),
+        readAll(() => supabase.from("cashbook").select("amount, site_name, type").gte("date", startDate).lte("date", endDate).order("id")),
+        readAll(() => supabase.from("worker_expenses").select("amount, site_name").gte("date", startDate).lte("date", endDate).order("id")),
+        readAll(() => supabase.from("payment_history").select("amount, site_name").gte("payment_date", startDate).lte("payment_date", endDate).order("id")),
+        getWorkers(),
       ]);
-      setSiteAtt((a.data as any[]) || []);
-      setSiteCash((c.data as any[]) || []);
-      setSiteExp((e.data as any[]) || []);
-      setSitePay((p.data as any[]) || []);
+      if (version !== siteVersion.current) return;
+      setSiteError(null);
+      setSiteAtt(a);
+      setSiteCash(c);
+      setSiteExp(e);
+      setSitePay(p);
       setAllWorkers(w);
     } catch (err) {
-      console.error("Site Data Load Error:", err);
+      if (version === siteVersion.current) setSiteError("साइट रिपोर्ट नहीं पढ़ी गई। दोबारा कोशिश करें।");
     }
   }, [year, month]);
 
@@ -87,12 +97,18 @@ export default function ReportPage() {
   const activeSite = siteFilter === "__all__" ? null : siteFilter;
 
   const loadLedger = useCallback(async () => {
+    const version = ++ledgerVersion.current;
+    setReady(false);
+    setReportError(null);
     try {
       const res = await computeWorkerLedger({ year, monthIndex0: month - 1, siteFilter: activeSite });
+      if (version !== ledgerVersion.current) return;
       setLedger(res.rows);
+      setReady(true);
       setLedgerTotals(res.totals);
     } catch (err: any) {
-      console.error("Ledger Load Error:", err);
+      if (version !== ledgerVersion.current) return;
+      setReportError("हिसाब नहीं पढ़ा गया। शून्य बकाया न मानें; दोबारा कोशिश करें।");
       toast({ 
         title: "रिपोर्ट लोड करने में त्रुटि", 
         description: err?.message || String(err), 
@@ -104,7 +120,7 @@ export default function ReportPage() {
   useEffect(() => {
     loadLedger();
     const unsub = subscribePaymentSources(() => { loadLedger(); loadSiteData(); });
-    return () => unsub();
+    return () => { ledgerVersion.current++; siteVersion.current++; unsub(); };
   }, [loadLedger, loadSiteData]);
 
   const visibleLedger = useMemo(() => {
@@ -153,17 +169,17 @@ export default function ReportPage() {
       const site = activeSite || (w?.site_name || s.worker?.site_name || "—");
       return [
         site, group, s.worker?.name || "अज्ञात",
-        Math.round(s.previousBalance),
+        s.previousBalance,
         s.presentDays, s.halfDays, s.absentDays,
-        Math.round(s.currentEarnings), Math.round(s.currentAdvance),
-        Math.round(s.totalAdvanceLifetime), Math.round(s.currentPaid),
-        Math.round(s.netPayable), s.remainingBalance,
+        s.currentEarnings, s.currentAdvance,
+        s.totalAdvanceLifetime, s.currentPaid,
+        s.netPayable, s.remainingBalance,
       ];
     });
-    rows.push([activeSite || "सभी साइट", "", "कुल", Math.round(ledgerTotals.previousBalance), "", "", "",
-      Math.round(ledgerTotals.currentEarnings), Math.round(ledgerTotals.currentAdvance),
-      Math.round(ledgerTotals.totalAdvanceLifetime), Math.round(ledgerTotals.currentPaid),
-      Math.round(ledgerTotals.netPayable), ledgerTotals.remainingBalance]);
+    rows.push([activeSite || "सभी साइट", "", "कुल", ledgerTotals.previousBalance, "", "", "",
+      ledgerTotals.currentEarnings, ledgerTotals.currentAdvance,
+      ledgerTotals.totalAdvanceLifetime, ledgerTotals.currentPaid,
+      ledgerTotals.netPayable, ledgerTotals.remainingBalance]);
     const siteLabel = activeSite ? ` — साइट: ${activeSite}` : " — सभी साइट";
     const title = `मासिक रिपोर्ट — ${monthNames[month - 1]} ${year}${siteLabel}`;
     if (format === "csv") {
@@ -225,6 +241,8 @@ export default function ReportPage() {
       {/* Site filter */}
       <SiteFilterBar value={siteFilter} onChange={setSiteFilter} />
 
+      {!ready && <div role="alert" className="text-sm text-destructive p-4 border border-border">{reportError || "रिपोर्ट पढ़ी जा रही है…"}{reportError && <Button variant="outline" onClick={() => { void loadLedger(); void loadSiteData(); }}>दोबारा कोशिश करें</Button>}</div>}
+      {ready && <>
       {/* === Payroll Summary Cards === */}
       <section>
         <div className="rounded-3xl bg-gradient-to-br from-emerald-500 to-emerald-700 text-white p-5 shadow-[0_10px_30px_-10px_rgba(16,185,129,0.55)]">
@@ -262,7 +280,7 @@ export default function ReportPage() {
       />
 
       {/* === साइट-वाइज मासिक रिपोर्ट === */}
-      <SiteWiseReport
+      {siteError ? <p role="alert" className="text-sm text-destructive">{siteError}</p> : <SiteWiseReport
         att={siteAtt}
         cash={siteCash}
         exp={siteExp}
@@ -271,7 +289,7 @@ export default function ReportPage() {
         monthLabel={`${monthNames[month - 1]} ${year}`}
         siteFilter={siteFilter}
         onSiteFilterChange={setSiteFilter}
-      />
+      />}
 
       {visibleLedger.length === 0 ? (
         <div className="text-center py-12 text-muted-foreground">
@@ -319,6 +337,7 @@ export default function ReportPage() {
         </>
       )}
 
+      </>}
       <PaySalaryDialog
         target={payTarget}
         onClose={() => setPayTarget(null)}

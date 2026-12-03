@@ -37,6 +37,20 @@ function readTrialCache(): TrialInfo {
   }
 }
 
+/** Clear unscoped credentials/entitlement hints before a new account renders. */
+export function setPremiumAccount(userId: string | null) {
+  const previous = localStorage.getItem("as_premium_account");
+  if (!userId || previous !== userId) {
+    localStorage.removeItem(KEY);
+    localStorage.removeItem(RECEIPT_KEY);
+    localStorage.removeItem(TRIAL_KEY);
+    trialCache = UNKNOWN_TRIAL;
+    window.dispatchEvent(new Event("premium-updated"));
+  }
+  if (userId) localStorage.setItem("as_premium_account", userId);
+  else localStorage.removeItem("as_premium_account");
+}
+
 /** Synchronous trial state (from cache). Call `loadTrial()` to refresh. */
 export function getTrial(): TrialInfo {
   trialCache = readTrialCache();
@@ -62,14 +76,16 @@ export async function loadTrial(): Promise<TrialInfo> {
   try {
     const { data: auth } = await supabase.auth.getUser();
     const user = auth?.user;
-    if (!user) return getTrial();
+    if (!user) { setPremiumAccount(null); return UNKNOWN_TRIAL; }
+    setPremiumAccount(user.id);
 
-    let { data: row } = await supabase
+    let { data: row, error: readError } = await supabase
       .from("subscriptions")
       .select("trial_ends_at, premium_until")
       .eq("user_id", user.id)
       .maybeSingle();
 
+    if (readError) throw readError;
     if (!row) {
       const started = user.created_at ? new Date(user.created_at) : new Date();
       const ends = new Date(started);
@@ -86,6 +102,8 @@ export async function loadTrial(): Promise<TrialInfo> {
       row = inserted ?? { trial_ends_at: ends.toISOString(), premium_until: null };
     }
 
+    const { data: current } = await supabase.auth.getUser();
+    if (current.user?.id !== user.id) return UNKNOWN_TRIAL;
     const info: TrialInfo = {
       trialEndsAt: row.trial_ends_at,
       active: new Date(row.trial_ends_at).getTime() > Date.now(),
@@ -177,6 +195,7 @@ export async function verifyAndActivatePurchase(params: {
   try {
     const { data: before } = await supabase.auth.getUser();
     if (!before.user) return { ok: false, premium: false, error: "Sign in required" };
+    setPremiumAccount(before.user.id);
     const { data, error } = await supabase.functions.invoke("verify-play-purchase", {
       body: { productId, purchaseToken, type },
     });
@@ -223,7 +242,7 @@ export async function refreshPremiumFromReceipt(): Promise<boolean> {
 }
 
 export function canAddWorker(currentCount: number): boolean {
-  if (isPremium()) return true;
+  if (isPremium()) return getReceipt()?.productId === "basic_plan" ? currentCount < 50 : true;
   const trial = getTrial();
   // Trial state unknown (offline / first load / fetch failed): don't block the
   // user — apply the free-tier limit optimistically instead of wrongly

@@ -29,6 +29,7 @@ export default function PendingPaymentsPage() {
   );
   const label = `${HINDI_MONTHS[cursor.getMonth()]} ${cursor.getFullYear()}`;
 
+  const [error, setError] = useState<string | null>(null);
   const [ledger, setLedger] = useState<LedgerResult>({
     rows: [],
     totals: {
@@ -40,14 +41,15 @@ export default function PendingPaymentsPage() {
   useEffect(() => {
     let alive = true;
     const load = async () => {
+      setError("हिसाब पढ़ा जा रहा है…");
       try {
         const res = await computeWorkerLedger({
           year: cursor.getFullYear(),
           monthIndex0: cursor.getMonth(),
           siteFilter: site === "__all__" ? null : site,
         });
-        if (alive) setLedger(res);
-      } catch {}
+        if (alive) { setLedger(res); setError(null); }
+      } catch { if (alive) setError("हिसाब नहीं पढ़ा गया। शून्य बकाया न मानें।"); }
     };
     load();
     const unsub = subscribePaymentSources(load);
@@ -102,12 +104,12 @@ export default function PendingPaymentsPage() {
         siteFilter={site === "__all__" ? null : site}
       />
 
-      <WorkerReconciliationTable
+      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <WorkerReconciliationTable
         rows={ledger.rows}
         totals={ledger.totals}
         title={`हिसाब मिलान — ${label}`}
         defaultCollapsed={false}
-      />
+      />}
     </div>
   );
 }

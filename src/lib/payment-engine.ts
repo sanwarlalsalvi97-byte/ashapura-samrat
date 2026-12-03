@@ -85,6 +85,8 @@ export async function computeWorkerPayments(opts: {
   endISO: string;
   siteFilter?: string | null;
 }): Promise<PaymentResult> {
+  const { data: auth, error: authError } = await supabase.auth.getUser();
+  if (authError || !auth.user) throw new Error("हिसाब पढ़ने के लिए लॉगिन करें।");
   const { startISO, endISO } = opts;
   const site = (opts.siteFilter || "").trim();
 
@@ -95,6 +97,8 @@ export async function computeWorkerPayments(opts: {
     readAll(() => supabase.from("payment_history").select("worker_id,amount,site_name,payment_date").gte("payment_date", startISO).lte("payment_date", endISO).order("id")),
   ]);
 
+  const { data: current } = await supabase.auth.getUser();
+  if (current.user?.id !== auth.user.id) throw new Error("खाता बदल गया; हिसाब फिर से खोलें।");
   return reduceWorkerPayments(workers, att, exp, pay, site);
 }
 
@@ -285,6 +289,8 @@ export async function computeWorkerLedger(opts: {
   monthIndex0: number;
   siteFilter?: string | null;
 }): Promise<LedgerResult> {
+  const { data: auth, error: authError } = await supabase.auth.getUser();
+  if (authError || !auth.user) throw new Error("हिसाब पढ़ने के लिए लॉगिन करें।");
   const { year, monthIndex0 } = opts;
   const { startISO, endISO } = getMonthBoundsISO(year, monthIndex0);
   
@@ -378,5 +384,7 @@ export async function computeWorkerLedger(opts: {
     { previousBalance: 0, currentEarnings: 0, currentAdvance: 0, totalAdvanceLifetime: 0, currentPaid: 0, netPayable: 0, remainingBalance: 0 },
   );
 
+  const { data: current } = await supabase.auth.getUser();
+  if (current.user?.id !== auth.user.id) throw new Error("खाता बदल गया; हिसाब फिर से खोलें।");
   return { rows, totals };
 }

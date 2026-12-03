@@ -43,11 +43,6 @@ export default function SiteWiseReport({
 
   let sites = Array.from(allSitesSet).filter(Boolean);
 
-  // यदि डेटाबेस से कोई साइट नाम नहीं मिल रहा है, तो डिफ़ॉल्ट रूप से "सरेरी" सेट करें ताकि सारांश दिखे
-  if (sites.length === 0) {
-    sites = ["सरेरी"];
-  }
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -72,8 +67,8 @@ export default function SiteWiseReport({
             return aSite === currentSite || (!a.site_name && workerIds.has(a.worker_id));
           });
           
-          const presentCount = siteAttendance.filter((a) => a.status === "present").length;
-          const halfCount = siteAttendance.filter((a) => a.status === "half").length;
+          const presentCount = siteAttendance.filter((a) => a.status === "Present").length;
+          const halfCount = siteAttendance.filter((a) => a.status === "Half-Day").length;
           const totalAttDays = presentCount + halfCount * 0.5;
 
           // एडवांस गणना

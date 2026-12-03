@@ -1,5 +1,8 @@
-import { useState, useEffect } from "react";
-import { loadTrial } from "@/lib/premium";
+import { useState, useEffect, useRef } from "react";
+import { loadTrial, setPremiumAccount } from "@/lib/premium";
+import { setQueueUser } from "@/lib/offline-queue";
+import { setBackupAccount } from "@/lib/backup";
+import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import type { Session } from "@supabase/supabase-js";
 import Auth from "./Auth";
@@ -36,7 +39,7 @@ import { usePlayBillingRecovery } from "@/hooks/use-play-billing-recovery";
 import { AasaAiChat } from "@/components/AasaAiChat"; // ✅ AasaAiHomeCard की जगह AasaAiChat इंपोर्ट किया गया
 
 /** Tabs a मजदूर (worker) account may open — all read-only screens. */
-const WORKER_TABS: TabId[] = ["home", "attendance", "report", "punch", "payment_history", "settings", "aasa_ai"];
+const WORKER_TABS: TabId[] = ["home", "attendance", "report", "payment_history", "settings", "aasa_ai"];
 
 interface IndexProps {
   initialTab?: TabId;
@@ -55,7 +58,8 @@ function IndexInner({ initialTab }: { initialTab: TabId }) {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<TabId>(initialTab);
   const [gpsOn, setGpsOn] = useState<boolean | null>(null);
-  const { isWorker, loading: roleLoading } = useRole();
+  const { isWorker, isAdmin, role, readOnly, loading: roleLoading } = useRole();
+  const ownerRef = useRef<string | null>(null);
   const [linkChecked, setLinkChecked] = useState(false);
   const [linkedWorkerId, setLinkedWorkerId] = useState<string | null>(null);
 
@@ -66,10 +70,20 @@ function IndexInner({ initialTab }: { initialTab: TabId }) {
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
+      setPremiumAccount(data.session?.user.id ?? null);
+      setBackupAccount(data.session?.user.id ?? null);
+      setQueueUser(data.session?.user.id ?? null);
+      ownerRef.current = data.session?.user.id ?? null;
       setSession(data.session);
       setLoading(false);
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, s) => {
+      const uid = s?.user.id ?? null;
+      setPremiumAccount(uid);
+      setBackupAccount(uid);
+      setQueueUser(uid);
+      if (ownerRef.current !== uid) { setTab("home"); setLinkedWorkerId(null); setLinkChecked(false); }
+      ownerRef.current = uid;
       setSession(s);
       if (event === "SIGNED_OUT" || !s) {
         setTab("home");
@@ -130,6 +144,8 @@ function IndexInner({ initialTab }: { initialTab: TabId }) {
 
   if (!session) return <Auth />;
 
+  if (!role) return <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-4 p-6"><p role="alert">आपके खाते की अनुमति नहीं मिली। अपने-आप Admin अधिकार नहीं दिए गए।</p><Button onClick={() => supabase.auth.signOut()}>लॉग आउट</Button></div>;
+
   if (isWorker && !linkChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
@@ -143,7 +159,7 @@ function IndexInner({ initialTab }: { initialTab: TabId }) {
   }
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div key={session.user.id} className="min-h-screen bg-background pb-20">
       <SitesLegacyImportDialog />
       <header className="sticky top-0 z-40 bg-background/85 pt-[calc(env(safe-area-inset-top)+12px)] backdrop-blur-md border-b border-border">
         <div className="max-w-lg mx-auto flex items-center justify-between px-4 py-3 gap-2">
@@ -193,7 +209,7 @@ function IndexInner({ initialTab }: { initialTab: TabId }) {
       )}
 
       <main className="max-w-lg mx-auto px-4 py-4">
-        {isWorker && !WORKER_TABS.includes(tab) ? (
+        {readOnly && !WORKER_TABS.includes(tab) ? (
           <div className="text-center py-16 space-y-2">
             <Lock className="w-10 h-10 mx-auto text-muted-foreground" />
             <p className="font-bold">यह सेक्शन सिर्फ ठेकेदार (Admin) के लिए है</p>
@@ -211,7 +227,7 @@ function IndexInner({ initialTab }: { initialTab: TabId }) {
         {tab === "contractors" && <ContractorsPage />}
         {tab === "roof" && <RoofPage />}
         {tab === "report" && <ReportPage />}
-        {tab === "settings" && <SettingsPage onNavigate={setTab} />}
+        {tab === "settings" && (isAdmin ? <SettingsPage onNavigate={setTab} /> : <Button onClick={() => supabase.auth.signOut()}>लॉग आउट</Button>)}
         {tab === "sites" && <SitesPage />}
         {tab === "pending" && <PendingPaymentsPage />}
         {tab === "worker_expense" && <WorkerExpensesPage />}
@@ -225,7 +241,7 @@ function IndexInner({ initialTab }: { initialTab: TabId }) {
         )}
       </main>
 
-      <BottomNav active={tab} onNavigate={setTab} allowed={isWorker ? WORKER_TABS : undefined} />
+      <BottomNav active={tab} onNavigate={setTab} allowed={readOnly ? WORKER_TABS : undefined} />
     </div>
   );
 }

@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Mock the supabase client BEFORE importing the engine.
 type Row = Record<string, any>;
+const authMock = vi.hoisted(() => ({ getUser: vi.fn() }));
+let readFailure = false;
 const tables: Record<string, Row[]> = {
   workers: [],
   attendance: [],
@@ -12,16 +14,19 @@ const tables: Record<string, Row[]> = {
 function makeQuery(table: string) {
   let rows = () => tables[table].slice();
   const filters: Array<(r: Row) => boolean> = [];
+  let offset = 0, end = 999;
   const api: any = {
     select: () => api,
+    order: () => api,
+    range: (from: number, to: number) => { offset = from; end = to; return api; },
     eq: (col: string, val: any) => { filters.push((r) => r[col] === val); return api; },
     gte: (col: string, val: any) => { filters.push((r) => r[col] >= val); return api; },
     lte: (col: string, val: any) => { filters.push((r) => r[col] <= val); return api; },
     gt: (col: string, val: any) => { filters.push((r) => r[col] > val); return api; },
     then: (resolve: any) =>
       Promise.resolve({
-        data: rows().filter((r) => filters.every((f) => f(r))),
-        error: null,
+        data: rows().filter((r) => filters.every((f) => f(r))).slice(offset, end + 1),
+        error: readFailure ? { message: "read denied" } : null,
       }).then(resolve),
   };
   return api;
@@ -29,6 +34,7 @@ function makeQuery(table: string) {
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
+    auth: { getUser: authMock.getUser },
     from: (table: string) => makeQuery(table),
     channel: () => ({ on: () => ({ on: () => ({ subscribe: () => ({}) }) }) }),
     removeChannel: () => {},
@@ -42,6 +48,8 @@ import {
 } from "@/lib/payment-engine";
 
 beforeEach(() => {
+  readFailure = false;
+  authMock.getUser.mockReset().mockResolvedValue({ data: { user: { id: "a" } }, error: null });
   tables.workers = [];
   tables.attendance = [];
   tables.worker_expenses = [];
@@ -178,4 +186,37 @@ describe("sumPendingOutstanding — shared source of truth", () => {
     expect(Math.round(res.totals.outstanding)).toBe(4700);
     expect(sumPendingOutstanding(res.rows)).toBe(5000);
   });
+});
+
+describe("full ledger history and pagination", () => {
+  it("includes balances older than six months without changing payroll rules", async () => {
+    tables.workers = [{ id: "w1", name: "राम", daily_rate: 800, is_active: true }];
+    tables.attendance = [{ worker_id: "w1", status: "Half-Day", advance: 100, overtime_hours: 0, date: "2023-01-01" }];
+    tables.worker_expenses = [{ worker_id: "w1", amount: 50, date: "2023-01-02" }];
+    tables.payment_history = [{ worker_id: "w1", amount: 75.25, payment_date: "2023-01-03" }];
+    const result = await computeWorkerLedger({ year: 2026, monthIndex0: 10 });
+    expect(result.rows[0].previousBalance).toBe(274.75);
+    expect(result.rows[0].remainingBalance).toBe(274.75);
+  });
+  it("reads more than 1000 rows without omitting advances or payments", async () => {
+    tables.workers = [{ id: "w1", name: "राम", daily_rate: 800, is_active: true }];
+    tables.attendance = Array.from({ length: 1001 }, () => ({ worker_id: "w1", status: "Present", advance: 100, overtime_hours: 0, date: "2020-01-01" }));
+    const result = await computeWorkerLedger({ year: 2026, monthIndex0: 10 });
+    expect(result.rows[0].remainingBalance).toBe(700700);
+    expect(result.rows[0].totalAdvanceLifetime).toBe(100100);
+  });
+  it("keeps inactive workers' historical dues in the ledger", async () => {
+    tables.workers = [{ id: "w1", name: "राम", daily_rate: 800, is_active: false }];
+    tables.attendance = [{ worker_id: "w1", status: "Present", advance: 0, date: "2020-01-01" }];
+    expect((await computeWorkerLedger({ year: 2026, monthIndex0: 10 })).rows[0].remainingBalance).toBe(800);
+  });
+});
+
+it("a ledger read failure is an error, never a ₹0 result", async () => {
+  readFailure = true;
+  await expect(computeWorkerLedger({ year: 2026, monthIndex0: 10 })).rejects.toThrow("read denied");
+});
+it("rejects a ledger assembled across an account switch", async () => {
+  authMock.getUser.mockResolvedValueOnce({ data: { user: { id: "a" } }, error: null }).mockResolvedValueOnce({ data: { user: { id: "b" } }, error: null });
+  await expect(computeWorkerLedger({ year: 2026, monthIndex0: 10 })).rejects.toThrow("खाता बदल");
 });

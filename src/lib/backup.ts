@@ -1,3 +1,4 @@
+import { readAll } from "@/lib/read-all";
 import { supabase } from "@/integrations/supabase/client";
 
 const TABLES = [
@@ -20,6 +21,7 @@ export type BackupPayload = {
   user: { id: string; email: string | null };
   data: Record<string, any[]>;
   preferences: Record<string, string | null>;
+  storageFiles?: string;
 };
 
 const PREF_KEYS = [
@@ -44,15 +46,13 @@ export async function buildBackup(): Promise<BackupPayload> {
   
   const data: Record<string, any[]> = {};
   for (const t of TABLES) {
-    const { data: rows, error } = await supabase.from(t as any).select("*").eq("user_id", user.id);
-    if (error) throw new Error(`${t}: ${error.message}`);
-    data[t] = rows || [];
+    data[t] = await readAll(() => supabase.from(t).select("*").eq("user_id", user.id).order("id"));
   }
 
   // Sites live in cloud (public.sites); stored separately, merged (never replaced) on restore.
-  const { data: siteRows, error: siteErr } = await supabase.from("sites").select("name,owner_name,is_active,created_at").eq("user_id", user.id);
-  if (siteErr) throw new Error(`sites: ${siteErr.message}`);
-  data.sites = siteRows || [];
+  data.sites = await readAll(() => supabase.from("sites").select("name,owner_name,is_active,created_at").eq("user_id", user.id).order("id"));
+  const { data: current } = await supabase.auth.getUser();
+  if (current.user?.id !== user.id) throw new Error("बैकअप के दौरान खाता बदल गया। फ़ाइल नहीं बनाई गई।");
 
   const preferences: Record<string, string | null> = {};
   PREF_KEYS.forEach((k) => (preferences[k] = localStorage.getItem(k)));
@@ -64,6 +64,7 @@ export async function buildBackup(): Promise<BackupPayload> {
     user: { id: user.id, email: user.email ?? null },
     data,
     preferences,
+    storageFiles: "फोटो/GPS फोटो के केवल संदर्भ हैं; फोटो फाइलें इस JSON बैकअप में शामिल नहीं हैं।",
   };
 }
 
@@ -166,6 +167,14 @@ export async function restoreBackup(payload: BackupPayload): Promise<void> {
     throw new Error("यह बैकअप दूसरे अकाउंट का है");
   }
 
+  for (const table of TABLES) {
+    const current = await readAll(() => supabase.from(table).select("id").eq("user_id", user.id).order("id"));
+    const backupIds = new Set((payload.data[table] || []).map((r) => r.id));
+    if (current.some((row) => !backupIds.has(row.id))) throw new Error(`${table}: पुराने बैकअप से वर्तमान रिकॉर्ड हट सकते हैं। सुरक्षित merge रीस्टोर उपलब्ध होने तक रीस्टोर रोका गया।`);
+  }
+  const { data: stillSignedIn } = await supabase.auth.getUser();
+  if (stillSignedIn.user?.id !== user.id) throw new Error("खाता बदल गया; रीस्टोर रोक दिया गया।");
+
   // Merge sites
   const backupSites: { name: string; location?: string }[] = [];
   for (const r of payload.data?.sites || []) {
@@ -207,29 +216,59 @@ export async function restoreBackup(payload: BackupPayload): Promise<void> {
   await refreshSites();
 }
 
-export function downloadText(filename: string, text: string) {
-  import("./native").then(({ isNative, saveTextFile }) => {
-    if (isNative()) {
-      void saveTextFile(filename, text, "application/json");
-      return;
-    }
-    const blob = new Blob([text], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  });
+export async function downloadText(filename: string, text: string): Promise<void> {
+  const { saveTextFile } = await import("./native");
+  await saveTextFile(filename, text, "application/json");
+}
+
+let backupAccount: string | null = null;
+export function setBackupAccount(uid: string | null) {
+  if (backupAccount === uid) return;
+  backupAccount = uid;
+  localStorage.removeItem("last-backup-at");
+  localStorage.removeItem("auto-backup-last-run");
+  if (uid) {
+    const at = localStorage.getItem(`last-backup-at:${uid}`);
+    if (at) localStorage.setItem("last-backup-at", at);
+  }
+}
+export async function markBackupCompleted(expectedOwner: string): Promise<void> {
+  const { data: auth } = await supabase.auth.getUser();
+  if (!auth.user || auth.user.id !== backupAccount || auth.user.id !== expectedOwner) throw new Error("खाता बदल गया; बैकअप स्थिति नहीं बदली गई।");
+  const at = new Date().toISOString();
+  localStorage.setItem(`last-backup-at:${auth.user.id}`, at);
+  localStorage.setItem("last-backup-at", at);
+  window.dispatchEvent(new CustomEvent("auto-backup-completed", { detail: { at } }));
 }
 
 const PENDING_KEY = "pending-backup-v1";
 export function savePendingBackup(text: string, name: string) {
-  localStorage.setItem(PENDING_KEY, JSON.stringify({ text, name, at: Date.now() }));
+  const envelope = JSON.parse(text);
+  const uid: string | undefined = envelope.payload?.user?.id ?? envelope.user?.id;
+  if (!uid || (backupAccount && backupAccount !== uid)) throw new Error("बैकअप का खाता नहीं मिला।");
+  localStorage.setItem(`${PENDING_KEY}:${uid}`, JSON.stringify({ text, name, at: Date.now() }));
 }
 export function readPendingBackup(): { text: string; name: string; at: number } | null {
-  try { const v = localStorage.getItem(PENDING_KEY); return v ? JSON.parse(v) : null; } catch { return null; }
+  if (!backupAccount) return null;
+  try {
+    const raw = localStorage.getItem(`${PENDING_KEY}:${backupAccount}`) || localStorage.getItem(PENDING_KEY);
+    if (!raw || localStorage.getItem(`${PENDING_KEY}:done:${backupAccount}`) === raw) return null;
+    const pending = JSON.parse(raw);
+    const envelope = JSON.parse(pending.text);
+    return (envelope.payload?.user?.id ?? envelope.user?.id) === backupAccount ? pending : null;
+  } catch { return null; }
 }
-export function clearPendingBackup() { localStorage.removeItem(PENDING_KEY); }
+export function clearPendingBackup(expectedText?: string) {
+  if (!backupAccount) return;
+  const pending = readPendingBackup();
+  if (!pending || (expectedText && pending.text !== expectedText)) return;
+  const legacy = localStorage.getItem(PENDING_KEY);
+  if (legacy) localStorage.setItem(`${PENDING_KEY}:done:${backupAccount}`, legacy);
+  localStorage.removeItem(`${PENDING_KEY}:${backupAccount}`);
+}
+export function backupOwner(text: string): string {
+  const envelope = JSON.parse(text);
+  const uid = envelope.payload?.user?.id ?? envelope.user?.id;
+  if (typeof uid !== "string") throw new Error("बैकअप का खाता नहीं मिला।");
+  return uid;
+}

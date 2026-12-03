@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { lovable } from "@/integrations/lovable";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,11 +64,13 @@ export default function Auth() {
           throw new Error("गूगल टोकन प्राप्त नहीं हुआ।");
         }
       } else {
-        const { error } = await supabase.auth.signInWithOAuth({
-          provider: "google",
-          options: { redirectTo: redirectTarget },
-        });
-        if (error) throw error;
+        const result = await lovable.auth.signInWithOAuth("google", { redirect_uri: window.location.origin });
+        if (result.error) throw result.error;
+        if (!result.redirected) {
+          const { data: confirmed, error } = await supabase.auth.getUser();
+          if (error || !confirmed.user) throw new Error("Google लॉगिन की पुष्टि नहीं हुई।");
+          window.location.assign("/app");
+        }
       }
     } catch (error: any) {
       toast({

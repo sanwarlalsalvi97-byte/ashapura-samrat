@@ -1,3 +1,4 @@
+import { reconcilePunchAttendance } from "@/lib/punch-attendance";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -138,67 +139,6 @@ export default function GeoAdminPage() {
 
   const pending = useMemo(() => logs.filter((l) => l.review_status === "pending"), [logs]);
 
-  /** Apply an approved punch into the main हाजिरी sheet. */
-  const applyToAttendance = async (log: LogRow) => {
-    const { data: auth } = await supabase.auth.getUser();
-    const uid = auth.user?.id;
-    if (!uid) return;
-    const t = new Date(log.logged_at).toLocaleTimeString("en-GB", {
-      timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit",
-    });
-    const { data: existing } = await supabase
-      .from("attendance")
-      .select("id, in_time, out_time")
-      .eq("worker_id", log.worker_id)
-      .eq("date", log.log_date)
-      .maybeSingle();
-
-    if (existing) {
-      const inT = log.attendance_type === "in" ? t : existing.in_time;
-      const outT = log.attendance_type === "out" ? t : existing.out_time;
-      const total = calcHours(inT, outT);
-      await supabase.from("attendance").update({
-        in_time: inT, out_time: outT,
-        total_hours: total,
-        overtime_hours: total > 8 ? Number((total - 8).toFixed(2)) : 0,
-        status: "Present",
-      }).eq("id", existing.id);
-    } else {
-      await supabase.from("attendance").insert({
-        user_id: uid,
-        worker_id: log.worker_id,
-        date: log.log_date,
-        status: "Present",
-        site_name: log.site_name,
-        in_time: log.attendance_type === "in" ? t : null,
-        out_time: log.attendance_type === "out" ? t : null,
-      });
-    }
-  };
-
-  /** Undo a rejected punch from the main हाजिरी sheet. */
-  const revertFromAttendance = async (log: LogRow) => {
-    const { data: rows } = await supabase
-      .from("attendance")
-      .select("id, in_time, out_time")
-      .eq("worker_id", log.worker_id)
-      .eq("date", log.log_date)
-      .order("created_at", { ascending: true })
-      .limit(1);
-    const existing = rows?.[0];
-    if (!existing) return;
-    const inT = log.attendance_type === "in" ? null : existing.in_time;
-    const outT = log.attendance_type === "out" ? null : existing.out_time;
-    const total = calcHours(inT, outT);
-    // Only clear the punch times — never delete the row, it may hold
-    // manually entered status/advance/site data.
-    await supabase.from("attendance").update({
-      in_time: inT, out_time: outT,
-      total_hours: total,
-      overtime_hours: total > 8 ? Number((total - 8).toFixed(2)) : 0,
-    }).eq("id", existing.id);
-  };
-
   const review = async (id: string, status: "approved" | "rejected") => {
     const { data: auth } = await supabase.auth.getUser();
     const { error } = await supabase
@@ -212,14 +152,14 @@ export default function GeoAdminPage() {
     const log = logs.find((l) => l.id === id);
     if (log) {
       try {
-        if (status === "approved") await applyToAttendance(log);
-        else await revertFromAttendance(log);
+        await reconcilePunchAttendance(log.worker_id, log.log_date);
       } catch (e) {
         toast({
           title: "हाजिरी अपडेट नहीं हुई",
           description: e instanceof Error ? e.message : "कृपया दोबारा कोशिश करें",
           variant: "destructive",
         });
+        return;
       }
     }
     setLogs((prev) => prev.map((l) => (l.id === id ? { ...l, review_status: status } : l)));
@@ -330,7 +270,7 @@ export default function GeoAdminPage() {
           </div>
           <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
             <div>
-              <p className="text-sm font-medium">फेस स्कैन ज़रूरी करें</p>
+              <p className="text-sm font-medium">हाजिरी फोटो ज़रूरी करें</p>
               <p className="text-[11px] text-muted-foreground">बंद रहने पर सिर्फ GPS से हाजिरी लगेगी</p>
             </div>
             <Switch checked={office.face_scan_enabled}
@@ -480,7 +420,7 @@ export default function GeoAdminPage() {
                       <span className="block text-[11px] text-muted-foreground">
                         {new Date(l.logged_at).toLocaleString("hi-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}
                         {l.distance_meters != null ? ` • ${Math.round(l.distance_meters)}m` : ""}
-                        {l.face_verified ? " • फेस ✓" : ""}
+                        {l.photo_url ? " • फोटो" : ""}
                       </span>
                       <span className="mt-1 flex flex-wrap items-center gap-1">
                         <Badge variant="outline" className={`text-[10px] border-0 ${st.cls}`}>{st.text}</Badge>
@@ -510,7 +450,7 @@ export default function GeoAdminPage() {
               {viewLog.photo_url && photoUrls[viewLog.photo_url] ? (
                 <img
                   src={photoUrls[viewLog.photo_url]}
-                  alt="फेस वेरिफिकेशन फोटो (पूरा आकार)"
+                  alt="हाजिरी फोटो (चेहरा मिलान नहीं)"
                   className="w-full rounded-xl object-cover"
                 />
               ) : (
@@ -536,8 +476,8 @@ export default function GeoAdminPage() {
                   <span className="text-muted-foreground">साइट: </span>{viewLog.site_name || "—"}
                 </p>
                 <p>
-                  <span className="text-muted-foreground">फेस वेरिफिकेशन: </span>
-                  {viewLog.face_verified ? "हो गया ✓" : "नहीं"}
+                  <span className="text-muted-foreground">हाजिरी फोटो: </span>
+                  {viewLog.photo_url ? "उपलब्ध (चेहरा मिलान नहीं)" : "नहीं"}
                 </p>
                 <p>
                   <span className="text-muted-foreground">स्थिति: </span>{statusLabel(viewLog).text}

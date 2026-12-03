@@ -48,15 +48,21 @@ export function enqueueAttendance(payload: Patch) {
 /** Update only supplied fields: an omitted advance must not become its INSERT default. */
 export async function persistAttendance(payload: Patch) {
   const { data: auth, error: authError } = await supabase.auth.getUser();
-  if (authError || auth.user?.id !== payload.user_id) throw new Error("हाजिरी सेव करने से पहले अपने खाते में लॉगिन करें।");
+  if (authError) throw authError;
+  if (auth.user?.id !== payload.user_id) throw new Error("हाजिरी सेव करने से पहले अपने खाते में लॉगिन करें।");
+  const worker = await supabase.from("workers").select("id").eq("id", payload.worker_id).eq("user_id", payload.user_id).maybeSingle();
+  if (worker.error || !worker.data) throw new Error("यह मजदूर आपके खाते का नहीं है।");
   const { data: existing, error: readError } = await supabase.from("attendance").select("id").eq("user_id", payload.user_id).eq("worker_id", payload.worker_id).eq("date", payload.date).maybeSingle();
   if (readError) throw readError;
   const { data: current } = await supabase.auth.getSession();
   if (current.session?.user.id !== payload.user_id) throw new Error("खाता बदल गया; हाजिरी नहीं भेजी गई।");
-  const { data, error } = existing
+  let { data, error } = existing
     ? await supabase.from("attendance").update(payload).eq("id", existing.id).eq("user_id", payload.user_id).select().single()
     : await supabase.from("attendance").insert({ ...payload, status: payload.status ?? "Absent" }).select().single();
-  // A concurrent insertion is not a lost record. Leave it queued for a retry update.
+  if (!existing && error?.code === "23505") {
+    const retry = await supabase.from("attendance").update(payload).eq("user_id", payload.user_id).eq("worker_id", payload.worker_id).eq("date", payload.date).select().single();
+    data = retry.data; error = retry.error;
+  }
   if (error) throw error;
   return data;
 }
@@ -65,6 +71,7 @@ export async function flushQueue(): Promise<{ ok: number; failed: number }> {
   if (flushing || !isOnline()) return { ok: 0, failed: 0 };
   const { data: auth, error } = await supabase.auth.getUser();
   if (error || !auth.user) return { ok: 0, failed: 0 };
+  if (flushing) return { ok: 0, failed: 0 };
   const uid = auth.user.id;
   setQueueUser(uid);
   flushing = true;

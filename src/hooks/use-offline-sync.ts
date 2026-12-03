@@ -24,7 +24,11 @@ export function useOfflineSync() {
       if (!isOnline()) return;
       const before = getQueueCount();
       if (before === 0) return;
-      const { ok, failed } = await flushQueue();
+      let ok = 0, failed = 0;
+      try { ({ ok, failed } = await flushQueue()); } catch {
+        toast({ title: "ऑफलाइन डेटा अभी सिंक नहीं हुआ", description: "रिकॉर्ड सुरक्षित रखे गए हैं; दोबारा कोशिश होगी।", variant: "destructive" });
+        return;
+      }
       if (ok > 0) {
         toast({
           title: "ऑफलाइन हाजिरी सिंक हो गई",

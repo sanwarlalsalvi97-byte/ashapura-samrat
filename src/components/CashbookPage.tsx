@@ -1,3 +1,4 @@
+import { parseIntegerRupees } from "@/lib/currency";
 import { toISODate } from "@/lib/date-utils";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
@@ -42,16 +43,19 @@ export default function CashbookPage() {
   const [site, setSite] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
+  const [editAmount, setEditAmount] = useState("");
   const [editing, setEditing] = useState<Entry | null>(null);
 
   async function saveEdit() {
     if (!editing) return;
+    let validated: number;
+    try { validated = parseIntegerRupees(editAmount); } catch (e) { toast({ title: e instanceof Error ? e.message : "राशि सही डालें", variant: "destructive" }); return; }
     const { error } = await supabase
       .from("cashbook")
       .update({
         type: editing.type,
         category: editing.category,
-        amount: editing.amount,
+        amount: validated,
         date: editing.date,
         site_name: editing.site_name,
         notes: editing.notes,
@@ -85,11 +89,8 @@ export default function CashbookPage() {
   }
 
   async function save() {
-    const amt = parseInt(amount, 10);
-    if (!amt || amt <= 0) {
-      toast({ title: "राशि सही डालें", variant: "destructive" });
-      return;
-    }
+    let amt: number;
+    try { amt = parseIntegerRupees(amount); } catch (e) { toast({ title: e instanceof Error ? e.message : "राशि सही डालें", variant: "destructive" }); return; }
     setSaving(true);
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) {
@@ -249,7 +250,7 @@ export default function CashbookPage() {
               <div className={`font-bold ${e.type === "income" ? "text-accent" : "text-destructive"}`}>
                 {e.type === "income" ? "+" : "−"}₹{e.amount.toLocaleString("hi-IN")}
               </div>
-              <Button size="icon" variant="ghost" onClick={() => setEditing(e)} aria-label="एडिट">
+              <Button size="icon" variant="ghost" onClick={() => { setEditing(e); setEditAmount(String(e.amount)); }} aria-label="एडिट">
                 <Pencil className="w-4 h-4" />
               </Button>
               <Button size="icon" variant="ghost" onClick={() => remove(e.id)} aria-label="हटाएं">
@@ -290,7 +291,7 @@ export default function CashbookPage() {
               </div>
               <div>
                 <Label className="text-xs">राशि (₹)</Label>
-                <Input type="text" value={editing.amount} onChange={(e) => setEditing({ ...editing, amount: parseInt(e.target.value) || 0 })} />
+                <Input type="text" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} />
               </div>
               <div>
                 <Label className="text-xs">तारीख</Label>
