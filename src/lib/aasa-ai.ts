@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { computeWorkerLedger } from "@/lib/payment-engine";
 
 export interface AasaAiResponse {
   reply?: string;
@@ -6,44 +7,40 @@ export interface AasaAiResponse {
 }
 
 /**
- * आसा AI मुंशी - सीधे Supabase डेटाबेस से मजदूरों और हाजिरी का हिसाब खोज कर जवाब देता है
+ * आसा AI मुंशी - आंकड़े ऐप के payment-engine से बनते हैं, AI सिर्फ़ उन्हें समझाकर बताता है।
  */
 export async function askAasaAi(prompt: string): Promise<string> {
-  try {
-    const text = prompt.trim().toLowerCase();
-
-    // 1. सभी मजदूरों की लिस्ट लाएं
-    const { data: workers, error: workerErr } = await supabase.from("workers").select("*");
-    if (workerErr) throw workerErr;
-
-    // 2. सभी हाजिरी की लिस्ट लाएं
-    const { data: attendance, error: attErr } = await supabase.from("attendance").select("*");
-    if (attErr) throw attErr;
-
-    // यदि कोई मजदूर का नाम पूछा जा रहा है
-    if (text.includes("हाजिरी") || text.includes("कितनी है") || text.includes("हिसाब")) {
-      const foundWorker = workers?.find((w) => text.includes(w.name.toLowerCase()));
-
-      if (foundWorker) {
-        const workerAtt = attendance?.filter((a) => a.worker_id === foundWorker.id) || [];
-        const presentCount = workerAtt.filter((a) => a.status === "Present").length;
-        const halfCount = workerAtt.filter((a) => a.status === "Half-Day").length;
-        const totalDays = presentCount + (halfCount * 0.5);
-        const totalAdvance = workerAtt.reduce((sum, a) => sum + (Number(a.advance) || 0), 0);
-
-        return `${foundWorker.name} (${foundWorker.site_name || "साइट तय नहीं"}) का कुल हिसाब:\n- कुल हाजिरी: ${totalDays} दिन\n- कुल एडवांस: ₹${totalAdvance}`;
-      } else {
-        return `कुल ${workers?.length || 0} मजदूर दर्ज हैं। कृपया किसी विशिष्ट मजदूर का नाम लेकर पूछें, जैसे: "सांवर लाल की हाजिरी कितनी है?"`;
-      }
-    }
-
-    // सामान्य स्वागत या अन्य सवाल
-    return `नमस्ते! आपके पास कुल ${workers?.length || 0} मजदूर रजिस्टर्ड हैं। आप किसी भी मजदूर की हाजिरी या एडवांस के बारे में पूछ सकते हैं।`;
-
-  } catch (err: any) {
-    console.error("Aasa AI Local Error:", err);
-    return "क्षमा करें, डेटा पढ़ने में कुछ त्रुटि, कृपया पुनः प्रयास करें।";
+  const now = new Date();
+  const ledger = await computeWorkerLedger({ year: now.getFullYear(), monthIndex0: now.getMonth() });
+  const workers = ledger.rows.map((r) => ({
+    name: r.worker.name,
+    site: r.worker.site_name ?? null,
+    daily_rate: Number(r.worker.daily_rate) || 0,
+    present_days: r.presentDays,
+    half_days: r.halfDays,
+    absent_days: r.absentDays,
+    month_earnings: r.currentEarnings,
+    month_advance: r.currentAdvance,
+    month_expenses: r.currentExpenses,
+    month_paid: r.currentPaid,
+    previous_balance: r.previousBalance,
+    lifetime_advance: r.totalAdvanceLifetime,
+    remaining_balance: r.remainingBalance,
+  }));
+  const month = now.toLocaleDateString("hi-IN", { month: "long", year: "numeric" });
+  const { data, error } = await supabase.functions.invoke<AasaAiResponse>("aasa-ai", {
+    body: { prompt: prompt.trim().slice(0, 300), month, workers, totals: ledger.totals },
+  });
+  if (error) {
+    let msg = "AI से जवाब नहीं मिला, कृपया फिर कोशिश करें।";
+    try {
+      const body = await (error as { context?: Response }).context?.json();
+      if (body?.error) msg = body.error;
+    } catch { /* keep default message */ }
+    throw new Error(msg);
   }
+  if (!data?.reply) throw new Error(data?.error || "AI से जवाब नहीं मिला।");
+  return data.reply;
 }
 
 /**

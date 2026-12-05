@@ -19,3 +19,4 @@
 - Treat captured attendance photos as evidence, never biometric matching; display their storage references separately from backup contents.
 - Use backend roles without implicit grants and reject native bearer-session URLs; fail-closed frontend guards do not replace backend permissions.
 - Record backup completion only after the requested save/upload succeeds for its originating account; older snapshots with missing current IDs must be blocked before restore.
+- Aasa AI figures come from payment-engine on the client; the aasa-ai function only phrases them through the AI Gateway SDK and must never compute amounts.

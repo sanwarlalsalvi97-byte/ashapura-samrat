@@ -1,123 +1,80 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { z } from "npm:zod@3";
+import { streamResponse, GatewayError } from "npm:@lovable.dev/ai-gateway@0.1.21";
+import type {} from "../_shared/ai-gateway/models.d.ts";
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
-// Rate limiting map (in-memory, simple protection)
-const rateLimitMap = new Map<string, { count: number; timestamp: number }>();
+const WorkerFact = z.object({
+  name: z.string().max(80),
+  site: z.string().max(80).nullable(),
+  daily_rate: z.number().finite(),
+  present_days: z.number().finite(),
+  half_days: z.number().finite(),
+  absent_days: z.number().finite(),
+  month_earnings: z.number().finite(),
+  month_advance: z.number().finite(),
+  month_expenses: z.number().finite(),
+  month_paid: z.number().finite(),
+  previous_balance: z.number().finite(),
+  lifetime_advance: z.number().finite(),
+  remaining_balance: z.number().finite(),
+});
+const Body = z.object({
+  prompt: z.string().trim().min(1).max(300),
+  month: z.string().max(40),
+  workers: z.array(WorkerFact).max(500),
+  totals: z.record(z.number().finite()),
+});
 
-serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
-  }
+const rate = new Map<string, { count: number; ts: number }>();
 
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
-    // 1. JWT Authentication Verification
-    const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: 'Unauthorized: No token provided' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
-    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
-    
-    const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-      global: { headers: { Authorization: authHeader } },
+    const auth = req.headers.get("Authorization");
+    if (!auth?.startsWith("Bearer ")) return json({ error: "कृपया लॉगिन करें।" }, 401);
+    const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+      global: { headers: { Authorization: auth } },
     });
+    const { data: { user } } = await sb.auth.getUser(auth.slice(7));
+    if (!user) return json({ error: "कृपया फिर से लॉगिन करें।" }, 401);
 
-    const { data: { user }, error: userError } = await supabase.auth.getUser();
-    if (userError || !user) {
-      return new Response(JSON.stringify({ error: 'Unauthorized: Invalid token' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const userId = user.id;
-
-    // 2. Rate Limiting: Max 10 requests per user per minute
     const now = Date.now();
-    const userLimit = rateLimitMap.get(userId);
-    if (userLimit) {
-      if (now - userLimit.timestamp < 60000) {
-        if (userLimit.count >= 10) {
-          return new Response(JSON.stringify({ error: 'Rate limit exceeded. Please wait a minute.' }), {
-            status: 429,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          });
-        }
-        userLimit.count++;
-      } else {
-        rateLimitMap.set(userId, { count: 1, timestamp: now });
-      }
-    } else {
-      rateLimitMap.set(userId, { count: 1, timestamp: now });
-    }
+    const r = rate.get(user.id);
+    if (r && now - r.ts < 60_000) {
+      if (r.count >= 10) return json({ error: "बहुत सारे सवाल हो गए। एक मिनट बाद पूछें।" }, 429);
+      r.count++;
+    } else rate.set(user.id, { count: 1, ts: now });
 
-    // 3. Parse Request Body
-    const { prompt } = await req.json();
-    if (!prompt || typeof prompt !== 'string' || prompt.length > 300) {
-      return new Response(JSON.stringify({ error: 'Invalid prompt or exceeds 300 characters.' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    const parsed = Body.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return json({ error: "सवाल सही नहीं है (अधिकतम 300 अक्षर)।", details: parsed.error.flatten() }, 400);
+    const { prompt, month, workers, totals } = parsed.data;
 
-    // 4. Fetch User's Data Safely using RLS
-    const { data: workers } = await supabase.from('workers').select('id, name, daily_rate, site_name');
-    const { data: attendance } = await supabase.from('attendance').select('worker_id, status, advance, date, site_name');
-
-    // Prepare structural facts for AI (Anti-Hallucination Pipeline)
-    const financialFacts = {
-      total_workers: workers?.length || 0,
-      workers_list: workers || [],
-      recent_attendance_count: attendance?.length || 0,
-      note: "Do not invent financial figures. Use only these facts."
-    };
-
-    // 5. Call Lovable AI Gateway (Gemini)
-    const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
-    if (!LOVABLE_API_KEY) {
-      throw new Error('LOVABLE_API_KEY is not configured in environment variables.');
-    }
-
-    const aiResponse = await fetch('https://api.lovable.dev/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${LOVABLE_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'google/gemini-2.5-flash',
-        messages: [
-          {
-            role: 'system',
-            content: `आप "आशापुरा सम्राट" ऐप के एआई मुंशी हैं। ठेकेदार के सवालों के जवाब शुद्ध, सम्मानजनक और सरल हिंदी में दें। 
-            नीचे दिए गए 'FACTS' के अलावा कोई भी आंकड़ा या राशि अपने मन से न गढ़ें। यदि जानकारी उपलब्ध न हो, तो साफ कहें कि रिकॉर्ड में यह जानकारी नहीं है।
-            FACTS: ${JSON.stringify(financialFacts)}`
-          },
-          { role: 'user', content: prompt }
-        ],
-      }),
+    const stream = await streamResponse({
+      model: "openai/gpt-6-astra",
+      instructions:
+        `आप "आशापुरा सम्राट" ऐप के "आसा AI मुंशी" हैं। ठेकेदार को सरल, सम्मानजनक हिंदी में छोटा जवाब दें।
+नियम: केवल नीचे दिए FACTS के आंकड़े ही बताएँ; कोई नई राशि या गणना न गढ़ें, न जोड़ें-घटाएँ। जो जानकारी FACTS में नहीं है, साफ कहें "यह जानकारी रिकॉर्ड में नहीं है"।
+FACTS का महीना: ${month}. remaining_balance = मजदूर को कुल देना बाकी (ऋण = मजदूर पर बकाया)।
+FACTS: ${JSON.stringify({ totals, workers })}`,
+      input: prompt,
     });
-
-    const aiData = await aiResponse.json();
-    const reply = aiData.choices?.[0]?.message?.content || 'क्षमा करें, आसा AI अभी उत्तर देने में असमर्थ है।';
-
-    return new Response(JSON.stringify({ reply }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
-
-  } catch (err: any) {
-    return new Response(JSON.stringify({ error: err.message || 'Internal Server Error' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    let text = "";
+    for await (const ev of stream) {
+      if (ev.type === "response.output_text.delta") text += ev.delta;
+    }
+    return json({ reply: text.trim() || "क्षमा करें, अभी जवाब नहीं बन पाया।" });
+  } catch (e) {
+    if (e instanceof GatewayError) {
+      console.error("aasa-ai gateway", e.code, e.httpStatus, e.ids);
+      if (e.httpStatus === 429) return json({ error: "AI अभी व्यस्त है, थोड़ी देर बाद पूछें।" }, 429);
+      if (e.httpStatus === 402) return json({ error: "AI क्रेडिट खत्म हो गए हैं।" }, 402);
+      return json({ error: "AI से जवाब नहीं मिला, फिर कोशिश करें।" }, 502);
+    }
+    console.error("aasa-ai", e);
+    return json({ error: "कुछ गड़बड़ हुई, फिर कोशिश करें।" }, 500);
   }
 });

@@ -34,6 +34,7 @@
     "@capgo/capacitor-social-login": "^8.5.10",
     "@hookform/resolvers": "^3.10.0",
     "@ishubhamx/panchangam-js": "^3.0.0",
+    "@lovable.dev/ai-gateway": "^0.1.21",
     "@lovable.dev/cloud-auth-js": "^1.1.2",
     "@lovable.dev/mcp-js": "^0.20.0",
     "@radix-ui/react-accordion": "^1.2.11",
